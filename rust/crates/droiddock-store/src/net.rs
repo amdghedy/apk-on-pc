@@ -47,12 +47,23 @@ impl Fetch for WinHttp {
     ) -> Result<u64, String> {
         get_to(url, path, progress)
     }
+
+    fn resume_to(
+        &mut self,
+        url: &str,
+        path: &std::path::Path,
+        from: u64,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
+        resume_to(url, path, from, progress)
+    }
 }
 
 #[cfg(windows)]
 mod imp {
     use super::{split, AGENT};
     use std::ffi::c_void;
+    use std::io::Write;
 
     type Handle = *mut c_void;
 
@@ -125,7 +136,8 @@ mod imp {
 
     pub fn get(url: &str) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
-        transfer(url, &mut |chunk, _total| {
+        let status = std::cell::Cell::new(0u32);
+        transfer(url, None, &status, &mut |chunk, _total| {
             out.extend_from_slice(chunk);
             Ok(())
         })?;
@@ -144,17 +156,14 @@ mod imp {
         let mut file = std::fs::File::create(path)
             .map_err(|why| format!("could not start writing {}: {why}", path.display()))?;
         let mut written: u64 = 0;
-        let total = std::cell::Cell::new(0u64);
-        transfer(url, &mut |chunk, length| {
-            use std::io::Write;
-            total.set(length);
+        let status = std::cell::Cell::new(0u32);
+        transfer(url, None, &status, &mut |chunk, length| {
             file.write_all(chunk)
                 .map_err(|why| format!("could not write to {}: {why}", path.display()))?;
             written += chunk.len() as u64;
             progress(written, length);
             Ok(())
         })?;
-        use std::io::Write;
         file.flush().map_err(|why| format!("could not finish writing {}: {why}", path.display()))?;
         if written == 0 {
             return Err(String::from("the download was empty"));
@@ -162,8 +171,65 @@ mod imp {
         Ok(written)
     }
 
+    /// Carry on from where a stopped download left off, and say where the server actually began.
+    ///
+    /// The range header is only sent when there is something to carry on from. A server that
+    /// ignores it answers 200 and sends the whole file again, and then the part file is emptied
+    /// first: appending a whole file on top of two gigabytes already there would make an image
+    /// that only the checksum would catch, an hour later.
+    pub fn resume_to(
+        url: &str,
+        path: &std::path::Path,
+        from: u64,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
+        if from == 0 {
+            get_to(url, path, progress)?;
+            return Ok(0);
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .map_err(|why| format!("could not open {} to carry on with it: {why}", path.display()))?;
+        let header = format!("Range: bytes={from}-\r\n");
+        let status = std::cell::Cell::new(0u32);
+        let mut began_at = from;
+        let mut decided = false;
+        let mut written: u64 = 0;
+        transfer(url, Some(&header), &status, &mut |chunk, length| {
+            if !decided {
+                decided = true;
+                // 206 is the server saying it started where it was asked to. Anything else that
+                // got this far is the whole file from the beginning.
+                if status.get() != 206 {
+                    began_at = 0;
+                    file.set_len(0)
+                        .map_err(|why| format!("could not empty {}: {why}", path.display()))?;
+                }
+            }
+            file.write_all(chunk)
+                .map_err(|why| format!("could not write to {}: {why}", path.display()))?;
+            written += chunk.len() as u64;
+            progress(began_at + written, began_at + length);
+            Ok(())
+        })?;
+        file.flush().map_err(|why| format!("could not finish writing {}: {why}", path.display()))?;
+        if written == 0 {
+            return Err(String::from("the server had nothing more to send"));
+        }
+        Ok(began_at)
+    }
+
+    /// One request, with an optional header, streamed into `sink`.
+    ///
+    /// The status is put in `status` as soon as the answer arrives, before a byte of the body is
+    /// read, because the caller decides where to write the first chunk from it: 200 and 206 mean
+    /// different things when a file is already half there.
     fn transfer(
         url: &str,
+        headers: Option<&str>,
+        status_out: &std::cell::Cell<u32>,
         sink: &mut dyn FnMut(&[u8], u64) -> Result<(), String>,
     ) -> Result<(), String> {
         let (host, path, port) = split(url)?;
@@ -210,8 +276,15 @@ mod imp {
             return Err(format!("Windows would not build a request for {url}"));
         }
 
+        // A range request is the only header this app ever sends, and only to carry on with a
+        // download that stopped.
+        let extra = headers.map(wide);
+        let (header_ptr, header_len) = match &extra {
+            Some(text) => (text.as_ptr(), (text.len() - 1) as u32),
+            None => (std::ptr::null(), 0),
+        };
         if unsafe {
-            WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null_mut(), 0, 0, 0)
+            WinHttpSendRequest(request.0, header_ptr, header_len, std::ptr::null_mut(), 0, 0, 0)
         } == 0
         {
             return Err(format!("{host} did not accept the request for {url}"));
@@ -235,13 +308,17 @@ mod imp {
         if asked == 0 {
             return Err(format!("{host} answered without a status, so nothing was used"));
         }
-        if status != 200 {
+        if status != 200 && status != 206 {
             return Err(match status {
                 404 => format!("{url} is not there any more (404)"),
                 403 => format!("{host} refused the request (403)"),
+                416 => format!("{host} has nothing to send from that point in the file (416)"),
                 other => format!("{host} answered {other} instead of the file"),
             });
         }
+        // Told to the caller before the body is read, so it knows whether the bytes are the whole
+        // file or the rest of one.
+        status_out.set(status);
 
         // How big the file is, if the server says. 0 means it did not, and the caller shows a
         // count without a total rather than a made-up one.
@@ -287,7 +364,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{get, get_to};
+pub use imp::{get, get_to, resume_to};
 
 #[cfg(not(windows))]
 pub fn get(_url: &str) -> Result<Vec<u8>, String> {
@@ -298,6 +375,16 @@ pub fn get(_url: &str) -> Result<Vec<u8>, String> {
 pub fn get_to(
     _url: &str,
     _path: &std::path::Path,
+    _progress: &mut dyn FnMut(u64, u64),
+) -> Result<u64, String> {
+    Err("this build was not made for Windows, so it cannot download anything".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn resume_to(
+    _url: &str,
+    _path: &std::path::Path,
+    _from: u64,
     _progress: &mut dyn FnMut(u64, u64),
 ) -> Result<u64, String> {
     Err("this build was not made for Windows, so it cannot download anything".to_string())

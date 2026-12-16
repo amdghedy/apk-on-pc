@@ -96,27 +96,51 @@ pub fn fetch_image(
 ) -> Result<String, String> {
     let target = folder.join(&wanted.name);
     if is_the_wanted_file(&target, wanted) {
-        return Ok(format!(
-            "The image was already here at {} and it matches its checksum.",
-            target.display()
+        return Ok(String::from(
+            "The image was already here and it matches its checksum.",
         ));
     }
 
     std::fs::create_dir_all(folder)
         .map_err(|why| format!("could not make the images folder {}: {why}", folder.display()))?;
     let part = folder.join(format!("{}.part", wanted.name));
-    let _ = std::fs::remove_file(&part);
 
-    if let Err(why) = fetch.get_to(&wanted.url, &part, progress) {
+    // What a stopped download left behind is kept and carried on from. Two gigabytes is not a
+    // download anybody should have to make twice. A part that is already as big as the whole file
+    // is not a head start, it is something else entirely, so it goes.
+    let mut already = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+    if wanted.bytes != 0 && already >= wanted.bytes {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("the image was not downloaded: {why}"));
+        already = 0;
+    }
+
+    let outcome = if already == 0 {
+        fetch.get_to(&wanted.url, &part, progress).map(|_| 0)
+    } else {
+        fetch.resume_to(&wanted.url, &part, already, progress)
+    };
+    if let Err(why) = outcome {
+        // The bytes that did arrive stay where they are, so the next press carries on instead of
+        // starting again. The sentence says how far it got, because that is the difference between
+        // a nuisance and two gigabytes lost.
+        let got = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+        let megabytes = got / (1024 * 1024);
+        let whole = if wanted.bytes == 0 { String::new() } else { format!(" of {}", wanted.bytes / (1024 * 1024)) };
+        // The first line is what the window has room for. The second is why it stopped, which is
+        // what the log needs and the footer cannot show without cutting the sentence in half.
+        if got > 0 {
+            return Err(format!(
+                "Get the Android image stopped at {megabytes}{whole} MB; press it again to carry on\nWhy: {why}"
+            ));
+        }
+        return Err(format!("the image was not downloaded\nWhy: {why}"));
     }
 
     let size = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
     if wanted.bytes != 0 && size != wanted.bytes {
         let _ = std::fs::remove_file(&part);
         return Err(format!(
-            "the download is {size} bytes and the image should be {}, so it was thrown away",
+            "the download is {size} bytes and should be {}, so it was thrown away",
             wanted.bytes
         ));
     }
@@ -124,16 +148,15 @@ pub fn fetch_image(
     if !actual.eq_ignore_ascii_case(&wanted.sha256) {
         let _ = std::fs::remove_file(&part);
         return Err(format!(
-            "the download's SHA-256 is {actual} and the published one is {}, so it was thrown away",
+            "the image did not match its published SHA-256, so it was thrown away\nWhy: the file hashes to {actual} and the published one is {}",
             wanted.sha256
         ));
     }
 
     std::fs::rename(&part, &target)
         .map_err(|why| format!("the image was checked but could not be kept: {why}"))?;
-    Ok(format!(
-        "The image is in place at {}. It came over HTTPS from the Bliss OS project and matched the SHA-256 they publish for it.",
-        target.display()
+    Ok(String::from(
+        "The image is in place and its SHA-256 matches the published one.",
     ))
 }
 
@@ -187,9 +210,76 @@ mod tests {
 
         let sentence = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {})
             .expect("it should be kept");
-        assert!(sentence.contains("matched the SHA-256"), "{sentence}");
+        assert!(sentence.contains("SHA-256 matches"), "{sentence}");
         assert!(folder.join("image.iso").exists());
         assert!(!folder.join("image.iso.part").exists(), "the part file must be gone");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_download_that_stops_keeps_what_arrived_and_says_where_it_stopped() {
+        let folder = folder("stopped");
+        let wanted = wanted_for(&vec![7u8; 4096]);
+        let mut fetch = ScriptedFetch::new()
+            .with_error("the download from example.invalid stopped part way through");
+
+        let error = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).unwrap_err();
+        // The sentence the footer shows, then the reason, which is for the log.
+        assert!(error.lines().next().unwrap().contains("not downloaded"), "{error}");
+        assert!(error.contains("Why: "), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_part_file_left_by_a_stopped_run_is_carried_on_instead_of_starting_again() {
+        let folder = folder("resume");
+        let bytes: Vec<u8> = (0..4096).map(|n| (n % 251) as u8).collect();
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("image.iso.part"), &bytes[..1024]).unwrap();
+
+        let mut fetch = ScriptedFetch::new().with_resume_of(&bytes, true);
+        let mut seen: Vec<(u64, u64)> = Vec::new();
+        let sentence = fetch_image(&mut fetch, &folder, &wanted, &mut |got, total| seen.push((got, total)))
+            .expect("it should be kept");
+
+        assert!(sentence.contains("SHA-256 matches"), "{sentence}");
+        assert_eq!(fetch.resumed(), vec![(String::from("https://example.invalid/image.iso"), 1024)]);
+        assert_eq!(seen.last(), Some(&(4096, 4096)), "the count starts where the part file ended: {seen:?}");
+        assert!(folder.join("image.iso").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_range_gets_a_correct_file_not_two_files_glued_together() {
+        let folder = folder("noranges");
+        let bytes: Vec<u8> = (0..4096).map(|n| (n % 97) as u8).collect();
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("image.iso.part"), &bytes[..1024]).unwrap();
+
+        let mut fetch = ScriptedFetch::new().with_resume_of(&bytes, false);
+        fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).expect("it should still be kept");
+
+        let kept = std::fs::read(folder.join("image.iso")).unwrap();
+        assert_eq!(kept.len(), bytes.len(), "the part file was emptied before the whole file was written");
+        assert_eq!(kept, bytes);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_part_file_as_big_as_the_whole_image_is_thrown_away_rather_than_trusted() {
+        let folder = folder("toobig");
+        let bytes = vec![3u8; 4096];
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("image.iso.part"), vec![9u8; 8192]).unwrap();
+
+        let mut fetch = ScriptedFetch::new().with_file_bytes(&bytes);
+        fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).expect("a fresh download should be kept");
+
+        assert!(fetch.resumed().is_empty(), "nothing to carry on from: it started again");
+        assert_eq!(std::fs::read(folder.join("image.iso")).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

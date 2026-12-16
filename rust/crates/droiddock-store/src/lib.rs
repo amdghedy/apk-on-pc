@@ -35,6 +35,26 @@ pub trait Fetch {
         let _ = (url, path, progress);
         Err(String::from("this fetcher cannot write a download to a file"))
     }
+
+    /// Continue a file that is already partway there, asking the server for the rest of it.
+    ///
+    /// `from` is how many bytes the file already holds. The answer is the offset the server
+    /// actually began at: `from` when it honoured the range, and 0 when it sent the whole file
+    /// from the start. A fetcher that cannot do this says so rather than starting over silently,
+    /// because a caller that appends a whole file to a part file gets a corrupt image.
+    ///
+    /// Two gigabytes is not a download anybody should have to make twice: a connection that stops
+    /// at 1900 MB has to be able to carry on from there.
+    fn resume_to(
+        &mut self,
+        url: &str,
+        path: &std::path::Path,
+        from: u64,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
+        let _ = (url, path, from, progress);
+        Err(String::from("this fetcher cannot continue a download that stopped"))
+    }
 }
 
 /// The Store, holding whatever catalogue has been read so far.

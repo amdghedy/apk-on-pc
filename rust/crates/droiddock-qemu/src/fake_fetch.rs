@@ -9,11 +9,16 @@ use std::collections::VecDeque;
 pub struct ScriptedFetch {
     answers: RefCell<VecDeque<Result<Vec<u8>, String>>>,
     asked: RefCell<Vec<String>>,
+    resumed: RefCell<Vec<(String, u64)>>,
+    honours_range: std::cell::Cell<bool>,
 }
 
 impl ScriptedFetch {
     pub fn new() -> Self {
-        Self::default()
+        let fetch = Self::default();
+        // A server that does what it is asked, unless a test says otherwise.
+        fetch.honours_range.set(true);
+        fetch
     }
 
     /// Answer the next request with these bytes.
@@ -40,7 +45,50 @@ impl ScriptedFetch {
     }
 }
 
+impl ScriptedFetch {
+    /// Every continuation asked for, as (address, byte it was asked to carry on from).
+    pub fn resumed(&self) -> Vec<(String, u64)> {
+        self.resumed.borrow().clone()
+    }
+
+    /// What a server does when it is asked to carry on from a point: hand over the rest of these
+    /// bytes, or answer with all of them because it does not do ranges.
+    pub fn with_resume_of(self, whole: &[u8], honours_range: bool) -> Self {
+        self.honours_range.set(honours_range);
+        self.answers.borrow_mut().push_back(Ok(whole.to_vec()));
+        self
+    }
+}
+
 impl Fetch for ScriptedFetch {
+    fn resume_to(
+        &mut self,
+        url: &str,
+        path: &std::path::Path,
+        from: u64,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
+        self.resumed.borrow_mut().push((url.to_string(), from));
+        let whole = self.get(url)?;
+        let start = if self.honours_range.get() { from } else { 0 };
+        let rest: &[u8] = whole.get(start as usize..).unwrap_or(&[]);
+        use std::io::Write;
+        let mut file = if start == 0 {
+            std::fs::File::create(path)
+        } else {
+            std::fs::OpenOptions::new().append(true).create(true).open(path)
+        }
+        .map_err(|why| format!("could not write {}: {why}", path.display()))?;
+        let mut written = 0u64;
+        for piece in rest.chunks((rest.len() / 2).max(1)) {
+            file.write_all(piece)
+                .map_err(|why| format!("could not write {}: {why}", path.display()))?;
+            written += piece.len() as u64;
+            progress(start + written, start + rest.len() as u64);
+        }
+        Ok(start)
+    }
+
     fn get_to(
         &mut self,
         url: &str,

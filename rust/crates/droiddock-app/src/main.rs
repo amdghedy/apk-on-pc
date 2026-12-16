@@ -49,7 +49,8 @@ fn apk_files(root: &Path) -> Vec<PathBuf> {
 fn log_failure(root: &Path, text: &str) {
     use std::io::Write;
     let path = root.join("RunAPKPC-error.log");
-    let line = format!("[{}] {}\r\n", droiddock_core::clock::now(), text);
+    let detail = text.replace('\n', " | ");
+    let line = format!("[{}] {}\r\n", droiddock_core::clock::now(), detail);
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = file.write_all(line.as_bytes());
     }
@@ -368,8 +369,11 @@ impl Dock {
     /// A sentence for the line under the pages. Always visible, so an error cannot hide on a tab
     /// the user is not looking at.
     fn message(&self, text: &str) {
+        // The footer is one line wide. A sentence with a second line is carrying detail for the
+        // log, not for the window, so only the first line is shown here.
+        let first = text.split('\n').next().unwrap_or(text);
         let kind = self.engine.kind().name();
-        crate::theme::set_text(self.engine_label, &format!("Backend: {kind}    {text}"));
+        crate::theme::set_text(self.engine_label, &format!("Backend: {kind}    {first}"));
     }
 
     /// The same, for something that went wrong: it also goes in the log beside the exe.
@@ -460,12 +464,15 @@ impl Dock {
                 }
             }
             Some(crate::jobs::Done::Image(Ok(sentence))) => {
+                // Where the file went belongs in the log, where there is room for a path, rather
+                // than in the footer, where a path would push the sentence off the edge.
+                log_failure(&self.root, &format!("{} ({})", sentence, self.root.join("images").display()));
                 self.message(&sentence);
                 self.refresh_engine();
             }
             Some(crate::jobs::Done::Image(Err(why))) => {
-                log_failure(&self.root, &why);
-                self.fail(&why);
+                // The footer keeps the sentence; the folder goes on a second line, for the log.
+                self.fail(&format!("{why}\nAt: {}", self.root.join("images").display()));
             }
             Some(crate::jobs::Done::Checked(steps)) => {
                 for (index, (name, verdict, detail)) in self.check_lines.iter().enumerate() {
