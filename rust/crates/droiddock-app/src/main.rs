@@ -178,11 +178,11 @@ impl Dock {
         } else if handle == self.btn_check_engine.handle {
             match self.engine.install() {
                 Ok(report) => {
-                    self.update_status.set_text(report.detail.as_str());
+                    crate::theme::set_text(self.update_status, report.detail.as_str());
                     self.message(report.detail.as_str());
                 }
                 Err(error) => {
-                    self.update_status.set_text(&error.sentence());
+                    crate::theme::set_text(self.update_status, &error.sentence());
                     self.fail(&error.sentence());
                 }
             }
@@ -195,23 +195,23 @@ impl Dock {
     /// Probe the backend and paint what it says into the sidebar and the footer.
     pub fn refresh_engine(&self) {
         let report = self.engine.probe();
-        self.side_engine_state.set_text(if report.installed {
+        crate::theme::set_text(self.side_engine_state, if report.installed {
             "in place"
         } else {
             "not installed"
         });
-        self.footer_engine.set_text(if report.installed {
+        crate::theme::set_text(self.footer_engine, if report.installed {
             "Engine: in place"
         } else {
             "Engine: not installed"
         });
-        self.footer_image.set_text(if self.root.join("images").exists() {
+        crate::theme::set_text(self.footer_image, if self.root.join("images").exists() {
             "Image: folder found"
         } else {
             "Image: not found"
         });
-        self.footer_mode.set_text("Mode: software");
-        self.engine_label.set_text(&summary(&report));
+        crate::theme::set_text(self.footer_mode, "Mode: software");
+        crate::theme::set_text(self.engine_label, &summary(&report));
         for item in &report.items {
             if item.state != droiddock_core::ItemState::Ok && !self.noted.borrow().contains(&item.id) {
                 self.noted.borrow_mut().insert(item.id.clone());
@@ -221,9 +221,8 @@ impl Dock {
                 );
             }
         }
-        self.txt_installed
-            .set_text(&format!("Installed: {}", report.version));
-        self.txt_offered.set_text(&format!(
+        crate::theme::set_text(self.txt_installed, &format!("Installed: {}", report.version));
+        crate::theme::set_text(self.txt_offered, &format!(
             "Offered: {} check(s) still open",
             report
                 .items
@@ -240,7 +239,7 @@ impl Dock {
         let running = status.state != GuestState::NotRunning;
         self.btn_start
             .set_text(if running { "Stop Android" } else { "Start Android" });
-        self.footer_guest.set_text(match status.state {
+        crate::theme::set_text(self.footer_guest, match status.state {
             GuestState::Running => "Android is running",
             GuestState::Starting => "Android is starting",
             GuestState::Unreachable => "Android is not answering",
@@ -275,8 +274,7 @@ impl Dock {
     /// the user is not looking at.
     fn message(&self, text: &str) {
         let kind = self.engine.kind().name();
-        self.engine_label
-            .set_text(&format!("Backend: {kind}    {text}"));
+        crate::theme::set_text(self.engine_label, &format!("Backend: {kind}    {text}"));
     }
 
     /// The same, for something that went wrong: it also goes in the log beside the exe.
@@ -323,10 +321,10 @@ impl Dock {
     /// reads, and it happens on this thread so the window needs no second one.
     fn load_catalogue(&self) {
         if self.jobs.is_busy() {
-            self.txt_store_status.set_text("Still working on the last download. Give it a moment.");
+            crate::theme::set_text(self.txt_store_status, "Still working on the last download. Give it a moment.");
             return;
         }
-        self.txt_store_status.set_text(
+        crate::theme::set_text(self.txt_store_status, 
             "Reading the catalogue from f-droid.org. The window stays usable while it downloads.",
         );
         self.jobs.fetch_catalogue();
@@ -337,7 +335,7 @@ impl Dock {
         match self.jobs.take() {
             Some(crate::jobs::Done::Catalogue(Ok(bytes))) => match self.store.borrow_mut().accept(&bytes) {
                 Ok(count) => {
-                    self.txt_store_status.set_text(&format!(
+                    crate::theme::set_text(self.txt_store_status, &format!(
                         "The catalogue has {count} apps in it. Type a name and press Search."
                     ));
                     self.fill_store_list("");
@@ -353,7 +351,7 @@ impl Dock {
                 };
                 match result {
                     Ok(path) => {
-                        self.txt_store_status.set_text(&format!(
+                        crate::theme::set_text(self.txt_store_status, &format!(
                             "{} is installed. It is in the list on the Apps page, and the file is kept at {}.",
                             app.name,
                             path.display()
@@ -362,14 +360,14 @@ impl Dock {
                     }
                     Err(error) => {
                         log_failure(&self.root, &error.sentence());
-                        self.txt_store_status.set_text(&error.sentence());
+                        crate::theme::set_text(self.txt_store_status, &error.sentence());
                     }
                 }
             }
             Some(crate::jobs::Done::Apk(app, Err(why))) => {
                 let sentence = format!("{} could not be downloaded: {why}. Nothing was installed.", app.name);
                 log_failure(&self.root, &sentence);
-                self.txt_store_status.set_text(&sentence);
+                crate::theme::set_text(self.txt_store_status, &sentence);
             }
             None => {}
         }
@@ -377,7 +375,7 @@ impl Dock {
 
     fn catalogue_failed(&self, why: &str) {
         let cached = self.store.borrow_mut().from_cache();
-        self.txt_store_status.set_text(&match cached {
+        crate::theme::set_text(self.txt_store_status, &match cached {
             Some(count) => format!(
                 "The catalogue could not be read ({why}). The copy saved earlier, with {count} apps, is being used instead."
             ),
@@ -425,7 +423,7 @@ impl Dock {
             }
         }
         *self.store_hits.borrow_mut() = hits.clone();
-        self.txt_store_status.set_text(&match hits.len() {
+        crate::theme::set_text(self.txt_store_status, &match hits.len() {
             0 if query.trim().is_empty() => "The catalogue is loaded and empty, which is odd.".to_string(),
             0 => format!(
                 "Nothing in the F-Droid catalogue matches '{query}'. Run APKPC will not fetch an app from anywhere else: find the vendor's own page in a browser and bring the APK back with + Add APK."
@@ -438,25 +436,25 @@ impl Dock {
     /// catalogue published, then hand the file to the engine.
     fn install_from_store(&self) {
         let Some(row) = self.store_list.selected_item() else {
-            self.txt_store_status.set_text("Choose an app in the list first.");
+            crate::theme::set_text(self.txt_store_status, "Choose an app in the list first.");
             return;
         };
         let app = self.store_hits.borrow().get(row).cloned();
         let Some(app) = app else {
-            self.txt_store_status.set_text("That row is not from the current search. Press Search again.");
+            crate::theme::set_text(self.txt_store_status, "That row is not from the current search. Press Search again.");
             return;
         };
         if !self.engine.status().is_running() {
-            self.txt_store_status.set_text(
+            crate::theme::set_text(self.txt_store_status, 
                 "Android is not running, so nothing can be installed yet. Press Start Android, then Install again.",
             );
             return;
         }
         if self.jobs.is_busy() {
-            self.txt_store_status.set_text("Still working on the last download. Give it a moment.");
+            crate::theme::set_text(self.txt_store_status, "Still working on the last download. Give it a moment.");
             return;
         }
-        self.txt_store_status.set_text(&format!(
+        crate::theme::set_text(self.txt_store_status, &format!(
             "Downloading {} from f-droid.org. The window stays usable while it downloads.",
             app.name
         ));
@@ -604,12 +602,12 @@ impl Dock {
             );
             self.app_paths.borrow_mut().push(path.clone());
         }
-        self.txt_app_count.set_text(&format!(
+        crate::theme::set_text(self.txt_app_count, &format!(
             "{} installed",
             if files.is_empty() { 0 } else { files.len() }
         ));
         if files.is_empty() {
-            self.txt_apps_note.set_text(
+            crate::theme::set_text(self.txt_apps_note, 
                 "No APKs yet. Put one in the apks folder next to the exe, then reopen this window.",
             );
         }
@@ -620,7 +618,7 @@ impl Dock {
         self.txt_memory.set_text(&config.memory_mb.to_string());
         self.txt_cores.set_text(&config.cores.to_string());
         self.txt_port.set_text(&config.port.to_string());
-        self.txt_settings_hint.set_text(&format!(
+        crate::theme::set_text(self.txt_settings_hint, &format!(
             "The engine folder is {}.",
             self.engine.paths().home().display()
         ));
@@ -637,17 +635,18 @@ impl Dock {
                 let current = std::fs::read_to_string(&path).unwrap_or_default();
                 let rewritten = Config::rewrite(&current, memory, cores, port);
                 match std::fs::write(&path, rewritten) {
-                    Ok(()) => self
-                        .txt_settings_status
-                        .set_text("Saved. The engine reads this the next time Android starts."),
+                    Ok(()) => crate::theme::set_text(
+                        self.txt_settings_status,
+                        "Saved. The engine reads this the next time Android starts.",
+                    ),
                     Err(error) => {
                         let sentence = format!("Could not write {}: {error}", path.display());
                         log_failure(&self.root, &sentence);
-                        self.txt_settings_status.set_text(&sentence);
+                        crate::theme::set_text(self.txt_settings_status, &sentence);
                     }
                 }
             }
-            Err(error) => self.txt_settings_status.set_text(&error.sentence()),
+            Err(error) => crate::theme::set_text(self.txt_settings_status, &error.sentence()),
         }
     }
 
@@ -688,48 +687,40 @@ impl Dock {
             button.set_text(&shown);
         }
 
-        self.heading_apps.set_visible(apps);
-        self.txt_app_count.set_visible(apps);
-        self.txt_apps_note.set_visible(apps);
-        self.apps_list.set_visible(apps);
-        self.btn_add_apk.set_visible(apps);
-        self.btn_open_app.set_visible(apps);
+        // The drawn text knows which page it belongs to; only the real controls are switched here.
+        let page = match view {
+            View::Apps => 0u8,
+            View::Store => 1,
+            View::Settings => 2,
+            View::Updates => 3,
+            View::About => 4,
+        };
+        crate::theme::show_page(page);
 
         show!(
+            apps,
+            &self.apps_list,
+            &self.btn_add_apk,
+            &self.btn_open_app,
+            &self.btn_own_window
+        );
+        show!(
             store,
-            &self.heading_store,
-            &self.txt_store_note,
             &self.txt_store_search,
             &self.btn_store_search,
             &self.btn_store_import,
             &self.store_list,
-            &self.txt_store_status,
             &self.btn_store_install
         );
         show!(
             settings,
-            &self.heading_settings,
-            &self.txt_settings_note,
-            &self.lbl_memory,
             &self.txt_memory,
-            &self.lbl_cores,
             &self.txt_cores,
-            &self.lbl_port,
             &self.txt_port,
-            &self.btn_save_settings,
-            &self.txt_settings_status,
-            &self.txt_settings_hint
+            &self.btn_save_settings
         );
-        show!(
-            updates,
-            &self.heading_updates,
-            &self.txt_updates_note,
-            &self.txt_installed,
-            &self.txt_offered,
-            &self.btn_check_engine,
-            &self.update_status
-        );
-        show!(about, &self.heading_about, &self.txt_about_body, &self.btn_repo);
+        show!(updates, &self.btn_check_engine);
+        show!(about, &self.btn_repo);
     }
 }
 
