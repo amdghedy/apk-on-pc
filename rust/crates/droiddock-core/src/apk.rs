@@ -242,6 +242,17 @@ pub fn parse_binary_xml(bytes: &[u8]) -> Result<ApkInfo, ManifestError> {
 }
 
 /// Read an APK from disk.
+/// True when this path is named like an APK, whatever case the extension is in.
+///
+/// A dropped file or a folder listing is filtered by this before anything is opened: a file that
+/// is not an APK is said out loud rather than handed to a reader that would only reject it.
+pub fn is_apk(path: &std::path::Path) -> bool {
+    path.extension()
+        .map(|extension| extension.eq_ignore_ascii_case("apk"))
+        .unwrap_or(false)
+}
+
+/// Read the manifest of an APK on disk.
 pub fn read_apk(path: &std::path::Path) -> Result<ApkInfo, ManifestError> {
     let bytes = std::fs::read(path).map_err(|e| ManifestError::NotAZip(e.to_string()))?;
     parse_manifest_bytes(&bytes)
@@ -250,6 +261,20 @@ pub fn read_apk(path: &std::path::Path) -> Result<ApkInfo, ManifestError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_an_apk_by_its_name_and_not_by_its_case() {
+        use std::path::Path;
+        assert!(is_apk(Path::new("/tmp/F-Droid.apk")));
+        assert!(is_apk(Path::new("/tmp/F-DROID.APK")));
+        assert!(is_apk(Path::new("C:\\Users\\me\\Downloads\\app.Apk")));
+        assert!(!is_apk(Path::new("/tmp/app.apk.txt")));
+        assert!(!is_apk(Path::new("/tmp/app.zip")));
+        assert!(!is_apk(Path::new("/tmp/app")));
+        assert!(!is_apk(Path::new("/tmp")));
+        // A file called just ".apk" has no extension in Windows terms either.
+        assert!(!is_apk(Path::new("/tmp/.apk")));
+    }
 
     fn helper_apk() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../helper/apkpc-helper.apk")

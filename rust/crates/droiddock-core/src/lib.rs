@@ -13,7 +13,7 @@ pub mod config;
 pub mod engine;
 pub mod fake;
 
-pub use apk::{ApkInfo, ManifestError};
+pub use apk::{is_apk, ApkInfo, ManifestError};
 pub use config::{Config, ConfigError};
 pub use engine::{
     StreamPlan,

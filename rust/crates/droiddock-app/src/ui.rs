@@ -119,6 +119,8 @@ impl Dock {
             .title("Run APKPC")
             .size((1100, 720))
             .center(true)
+            // An APK can be dropped straight on the window: Explorer hands it over as a file drop.
+            .accept_files(true)
             .build(&mut window)
             .expect("window");
         let jobs = crate::jobs::Jobs::new(&window);

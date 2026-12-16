@@ -35,12 +35,7 @@ fn apk_files(root: &Path) -> Vec<PathBuf> {
             entries
                 .flatten()
                 .map(|entry| entry.path())
-                .filter(|path| {
-                    path.extension()
-                        .and_then(|ext| ext.to_str())
-                        .map(|ext| ext.eq_ignore_ascii_case("apk"))
-                        .unwrap_or(false)
-                })
+                .filter(|path| droiddock_core::is_apk(path))
                 .collect()
         })
         .unwrap_or_default();
@@ -126,9 +121,14 @@ fn run() {
         let dock = dock.clone();
         nwg::full_bind_event_handler(
             &window_handle,
-            move |event, _data, _handle| {
+            move |event, data, _handle| {
                 let dock = dock.borrow();
                 match event {
+                    nwg::Event::OnFileDrop => {
+                        let files = data.on_file_drop().files();
+                        trace::line(&format!("{} file(s) dropped on the window", files.len()));
+                        dock.take_dropped(files);
+                    }
                     nwg::Event::OnWindowClose => dock.window.close(),
                     nwg::Event::OnButtonClick => {}
                     nwg::Event::OnNotice => {
@@ -580,7 +580,29 @@ impl Dock {
             return;
         };
 
-        let source = PathBuf::from(chosen);
+        self.take_apk(PathBuf::from(chosen));
+    }
+
+    /// APKs dropped on the window. Explorer hands over whatever was dragged, so a file that is not
+    /// an APK is said out loud rather than quietly ignored.
+    pub fn take_dropped(&self, files: Vec<String>) {
+        let apks: Vec<PathBuf> = files
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|path| droiddock_core::is_apk(path))
+            .collect();
+        if apks.is_empty() {
+            self.message("That was not an APK. Drop an .apk file on the window, or press + Add APK.");
+            return;
+        }
+        for source in apks {
+            self.take_apk(source);
+        }
+    }
+
+    /// Keep one APK in the apks folder and install it if Android is up. The same path the picker
+    /// and a dropped file both use.
+    fn take_apk(&self, source: PathBuf) {
         let Some(name) = source.file_name().map(|n| n.to_string_lossy().to_string()) else {
             self.message("That file has no name I can use.");
             return;

@@ -32,6 +32,9 @@ There are two programs in this repository, and they share the same engine folder
 
 - Starts an Android guest in QEMU from a portable folder that sits next to the app.
 - Lists every `.apk` in `apks\`, reading each one's real package name and launcher screen.
+- Takes an APK dragged from Explorer and dropped anywhere on the window: it is copied into `apks\`
+  and installed if Android is running, the same path the Add APK button uses. A file that is not
+  an APK is named in one sentence rather than ignored.
 - Opens a chosen app inside the running Android guest, or in a window of its own beside the app.
 - Says, in the window, what is missing and what to do about it. It never fails into a console
   that flashes and disappears.
@@ -139,6 +142,9 @@ Stated here rather than discovered later:
   Google's listing publishes for it, and the app's own unpacking code turned it into
   `platform-tools\adb.exe`. The HTTPS request itself is the same Windows code the Store already
   uses for F-Droid, and that has not run on Windows either.
+- **Nothing has been dropped on the window yet.** The window accepts file drops, and the drop
+  lands in the same code the Add APK button uses, but Explorer's drag-and-drop is a Windows
+  message that has not been delivered to this app on a real machine.
 - **The per-app window has never been opened.** The pipeline from `adb forward` to a decoded
   picture is built and tested against a scripted link and a fake decoder, and the Media
   Foundation decoder compiles for Windows, but no frame has ever been decoded on a real machine.
