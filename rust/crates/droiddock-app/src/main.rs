@@ -45,6 +45,17 @@ fn apk_files(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Failures go into a file beside the exe as well as on screen, so a person can send the exact
+/// words back instead of describing them.
+fn log_failure(root: &Path, text: &str) {
+    use std::io::Write;
+    let path = root.join("RunAPKPC-error.log");
+    let line = format!("[{}] {}\r\n", droiddock_core::clock::now(), text);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 fn summary(report: &EngineReport) -> String {
     let missing = report
         .items
@@ -153,13 +164,12 @@ impl Dock {
             self.open_own_window();
         } else if handle == self.btn_save_settings.handle {
             self.save_settings();
-        } else if handle == self.btn_store_search.handle || handle == self.btn_store_import.handle {
-            self.txt_store_status.set_text(
-                "The catalogue is not in the Rust build yet. The PowerShell build in app\\ still has it.",
-            );
+        } else if handle == self.btn_store_import.handle {
+            self.load_catalogue();
+        } else if handle == self.btn_store_search.handle {
+            self.search_store();
         } else if handle == self.btn_store_install.handle {
-            self.txt_store_status
-                .set_text("Nothing is selected, and installing from the catalogue is not ported yet.");
+            self.install_from_store();
         } else if handle == self.btn_check_engine.handle {
             match self.engine.install() {
                 Ok(report) => {
@@ -168,7 +178,7 @@ impl Dock {
                 }
                 Err(error) => {
                     self.update_status.set_text(&error.sentence());
-                    self.message(&error.sentence());
+                    self.fail(&error.sentence());
                 }
             }
             self.refresh_engine();
@@ -197,6 +207,15 @@ impl Dock {
         });
         self.footer_mode.set_text("Mode: software");
         self.engine_label.set_text(&summary(&report));
+        for item in &report.items {
+            if item.state != droiddock_core::ItemState::Ok && !self.noted.borrow().contains(&item.id) {
+                self.noted.borrow_mut().insert(item.id.clone());
+                log_failure(
+                    &self.root,
+                    &format!("{} is not ready: {}. {}", item.label, item.detail, item.fix),
+                );
+            }
+        }
         self.txt_installed
             .set_text(&format!("Installed: {}", report.version));
         self.txt_offered.set_text(&format!(
@@ -216,11 +235,19 @@ impl Dock {
         let running = status.state != GuestState::NotRunning;
         self.btn_start
             .set_text(if running { "Stop Android" } else { "Start Android" });
-        self.footer_guest.set_text(if running {
-            "Android is running"
-        } else {
-            "Android is not running"
+        self.footer_guest.set_text(match status.state {
+            GuestState::Running => "Android is running",
+            GuestState::Starting => "Android is starting",
+            GuestState::Unreachable => "Android is not answering",
+            GuestState::NotRunning => "Android is not running",
         });
+        if status.state == GuestState::Unreachable && !self.complained.get() {
+            self.complained.set(true);
+            self.fail(status.detail.as_str());
+        }
+        if status.state == GuestState::Running {
+            self.complained.set(false);
+        }
     }
 
     fn toggle_guest(&self) {
@@ -228,12 +255,12 @@ impl Dock {
         if running {
             match self.engine.stop() {
                 Ok(()) => self.message("Android stopped"),
-                Err(error) => self.message(&error.sentence()),
+                Err(error) => self.fail(&error.sentence()),
             }
         } else {
             match self.engine.boot() {
                 Ok(report) => self.message(report.detail.as_str()),
-                Err(error) => self.message(&error.sentence()),
+                Err(error) => self.fail(&error.sentence()),
             }
         }
         self.refresh_guest();
@@ -245,6 +272,12 @@ impl Dock {
         let kind = self.engine.kind().name();
         self.engine_label
             .set_text(&format!("Backend: {kind}    {text}"));
+    }
+
+    /// The same, for something that went wrong: it also goes in the log beside the exe.
+    fn fail(&self, text: &str) {
+        log_failure(&self.root, text);
+        self.message(text);
     }
 
     /// Open the selected app inside the running guest, by its real package and launcher screen.
@@ -261,7 +294,7 @@ impl Dock {
         let info = match droiddock_core::apk::read_apk(&path) {
             Ok(info) => info,
             Err(error) => {
-                self.message(&format!(
+                self.fail(&format!(
                     "I could not read the manifest in {}: {error}",
                     path.display()
                 ));
@@ -277,7 +310,123 @@ impl Dock {
         }
         match self.engine.open_app(&info.package, &info.launch_activity) {
             Ok(()) => self.message(&format!("Asked Android to open {}.", info.package)),
-            Err(error) => self.message(&error.sentence()),
+            Err(error) => self.fail(&error.sentence()),
+        }
+    }
+
+    /// Fetch the catalogue from f-droid.org and keep it. This is the only address the Store
+    /// reads, and it happens on this thread so the window needs no second one.
+    fn load_catalogue(&self) {
+        self.txt_store_status.set_text("Reading the catalogue from f-droid.org. This takes a moment.");
+        let result = {
+            let mut store = self.store.borrow_mut();
+            store.refresh(&mut droiddock_store::net::WinHttp)
+        };
+        match result {
+            Ok(count) => {
+                self.txt_store_status.set_text(&format!(
+                    "The catalogue has {count} apps in it. Type a name and press Search."
+                ));
+                self.fill_store_list("");
+            }
+            Err(why) => {
+                let cached = self.store.borrow_mut().from_cache();
+                self.txt_store_status.set_text(&match cached {
+                    Some(count) => format!(
+                        "The catalogue could not be read ({why}). The copy saved earlier, with {count} apps, is being used instead."
+                    ),
+                    None => format!(
+                        "The catalogue could not be read: {why}. Nothing was changed. Check the connection and press Load catalogue again."
+                    ),
+                });
+            }
+        }
+    }
+
+    /// Search what is loaded, and load it first if it has never been read.
+    fn search_store(&self) {
+        if !self.store.borrow().is_ready() {
+            let _ = self.store.borrow_mut().from_cache();
+        }
+        if !self.store.borrow().is_ready() {
+            self.load_catalogue();
+        }
+        let query = self.txt_store_search.text();
+        self.fill_store_list(&query);
+    }
+
+    fn fill_store_list(&self, query: &str) {
+        let hits = self.store.borrow().search(query, 200);
+        self.store_list.clear();
+        for app in &hits {
+            let size = if app.size >= 1_000_000 {
+                format!("{:.1} MB", app.size as f64 / 1_000_000.0)
+            } else {
+                format!("{} KB", app.size / 1000)
+            };
+            self.store_list.insert_item(nwg::InsertListViewItem {
+                index: None,
+                column_index: 0,
+                text: Some(app.name.clone()),
+                ..Default::default()
+            });
+            let row = self.store_list.len() as i32 - 1;
+            for (column, text) in [(1, app.version_name.clone()), (2, size), (3, app.summary.clone())] {
+                self.store_list.insert_item(nwg::InsertListViewItem {
+                    index: Some(row),
+                    column_index: column,
+                    text: Some(text),
+                    ..Default::default()
+                });
+            }
+        }
+        *self.store_hits.borrow_mut() = hits.clone();
+        self.txt_store_status.set_text(&match hits.len() {
+            0 if query.trim().is_empty() => "The catalogue is loaded and empty, which is odd.".to_string(),
+            0 => format!(
+                "Nothing in the F-Droid catalogue matches '{query}'. Run APKPC will not fetch an app from anywhere else: find the vendor's own page in a browser and bring the APK back with + Add APK."
+            ),
+            n => format!("{n} apps in the catalogue match. Choose one and press Install."),
+        });
+    }
+
+    /// Install the chosen app: download from the catalogue's own repository, check the SHA-256 the
+    /// catalogue published, then hand the file to the engine.
+    fn install_from_store(&self) {
+        let Some(row) = self.store_list.selected_item() else {
+            self.txt_store_status.set_text("Choose an app in the list first.");
+            return;
+        };
+        let app = self.store_hits.borrow().get(row).cloned();
+        let Some(app) = app else {
+            self.txt_store_status.set_text("That row is not from the current search. Press Search again.");
+            return;
+        };
+        if !self.engine.status().is_running() {
+            self.txt_store_status.set_text(
+                "Android is not running, so nothing can be installed yet. Press Start Android, then Install again.",
+            );
+            return;
+        }
+        self.txt_store_status.set_text(&format!("Downloading {} ...", app.name));
+        let apks = self.root.join("apks");
+        let result = {
+            let store = self.store.borrow();
+            store.install(&app, &mut droiddock_store::net::WinHttp, self.engine.as_ref(), &apks)
+        };
+        match result {
+            Ok(path) => {
+                self.txt_store_status.set_text(&format!(
+                    "{} is installed. It is in the list on the Apps page, and the file is kept at {}.",
+                    app.name,
+                    path.display()
+                ));
+                self.refresh_apps();
+            }
+            Err(error) => {
+                log_failure(&self.root, &error.sentence());
+                self.txt_store_status.set_text(&error.sentence());
+            }
         }
     }
 
@@ -296,7 +445,7 @@ impl Dock {
         let info = match droiddock_core::apk::read_apk(&path) {
             Ok(info) => info,
             Err(error) => {
-                self.message(&format!("I could not read the manifest in {}: {error}", path.display()));
+                self.fail(&format!("I could not read the manifest in {}: {error}", path.display()));
                 return;
             }
         };
@@ -316,13 +465,13 @@ impl Dock {
         let plan = match self.engine.app_stream_plan() {
             Ok(plan) => plan,
             Err(error) => {
-                self.message(&error.sentence());
+                self.fail(&error.sentence());
                 return;
             }
         };
         // The app has to be running in the guest for the helper to capture it.
         if let Err(error) = self.engine.open_app(&info.package, &info.launch_activity) {
-            self.message(&format!(
+            self.fail(&format!(
                 "{} could not be started in Android, so its own window was not opened: {}",
                 info.package,
                 error.sentence()
@@ -337,7 +486,7 @@ impl Dock {
         if sentence.is_empty() {
             self.message(&format!("The window for {} was closed.", info.package));
         } else {
-            self.message(&sentence);
+            self.fail(&sentence);
         }
     }
 
@@ -370,7 +519,7 @@ impl Dock {
         let _ = std::fs::create_dir_all(&folder);
         let target = folder.join(&name);
         if let Err(error) = std::fs::copy(&source, &target) {
-            self.message(&format!("Could not copy {name} into the apks folder: {error}"));
+            self.fail(&format!("Could not copy {name} into the apks folder: {error}"));
             return;
         }
         self.refresh_apps();
@@ -378,7 +527,7 @@ impl Dock {
         if self.engine.status().is_running() {
             match self.engine.install_apk(&target) {
                 Ok(report) => self.message(report.detail.as_str()),
-                Err(error) => self.message(&error.sentence()),
+                Err(error) => self.fail(&error.sentence()),
             }
         } else {
             self.message(&format!(
@@ -458,9 +607,11 @@ impl Dock {
                     Ok(()) => self
                         .txt_settings_status
                         .set_text("Saved. The engine reads this the next time Android starts."),
-                    Err(error) => self
-                        .txt_settings_status
-                        .set_text(&format!("Could not write {}: {error}", path.display())),
+                    Err(error) => {
+                        let sentence = format!("Could not write {}: {error}", path.display());
+                        log_failure(&self.root, &sentence);
+                        self.txt_settings_status.set_text(&sentence);
+                    }
                 }
             }
             Err(error) => self.txt_settings_status.set_text(&error.sentence()),
@@ -470,7 +621,9 @@ impl Dock {
     pub fn refresh_all(&self) {
         // Say up front how an app will be shown, rather than let it come as a surprise.
         if let Err(why) = backends::per_app_window() {
-            self.message(&format!("Apps open in Android's own window: {why}."));
+            self.fail(&format!(
+                "Apps will open in Android's own window, because {why}"
+            ));
         }
         self.refresh_engine();
         self.refresh_apps();

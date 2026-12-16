@@ -45,6 +45,15 @@ pub struct Dock {
     pub window: nwg::Window,
     pub engine: Box<dyn Engine>,
     pub root: PathBuf,
+    /// The catalogue and whatever the last search found. Both sit behind a cell because the
+    /// window's handler only ever gets a shared reference.
+    pub store: std::cell::RefCell<droiddock_store::Store>,
+    pub store_hits: std::cell::RefCell<Vec<droiddock_store::App>>,
+    /// Which missing pieces have already gone into the log, so a timer that ticks every second
+    /// does not fill the file.
+    pub noted: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Whether the person has already been told the guest is not answering.
+    pub complained: std::cell::Cell<bool>,
     #[allow(dead_code)]
     fonts: Vec<nwg::Font>,
 
@@ -117,6 +126,7 @@ pub struct Dock {
 
 impl Dock {
     pub fn build(engine: Box<dyn Engine>, root: PathBuf) -> Dock {
+        let store_cache = root.join("store").join("index-v1.json");
         let mut window = nwg::Window::default();
         nwg::Window::builder()
             .title("Run APKPC")
@@ -261,7 +271,7 @@ impl Dock {
             .expect("search");
         let mut btn_store_import = nwg::Button::default();
         nwg::Button::builder()
-            .text("Load the catalogue")
+            .text("Load catalogue")
             .parent(&window)
             .position((CONTENT_X + 608, 92))
             .size((160, 26))
@@ -285,7 +295,7 @@ impl Dock {
         paint_table(&store_list);
 
         let txt_store_status = label(
-            "Load the catalogue to start.",
+            "Load the catalogue to start. It comes from f-droid.org and is kept beside the app.",
             layout::STORE_STATUS.x,
             layout::STORE_STATUS.y,
             layout::STORE_STATUS.w,
@@ -468,6 +478,10 @@ impl Dock {
             heading_about,
             txt_about_body,
             btn_repo,
+            store: std::cell::RefCell::new(droiddock_store::Store::new(store_cache.clone())),
+            store_hits: std::cell::RefCell::new(Vec::new()),
+            noted: std::cell::RefCell::new(std::collections::HashSet::new()),
+            complained: std::cell::Cell::new(false),
             engine_label,
             footer_engine,
             footer_image,

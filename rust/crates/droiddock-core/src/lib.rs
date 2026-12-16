@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod apk;
+pub mod clock;
 pub mod config;
 pub mod engine;
 pub mod fake;

@@ -27,7 +27,13 @@ pub struct QemuEngine {
     paths: EnginePaths,
     system: Box<dyn System>,
     root: PathBuf,
+    /// When this guest process was first seen alive, so a guest that never answers can be named
+    /// as such instead of looking like a slow one forever.
+    watching: std::cell::Cell<Option<(u32, std::time::Instant)>>,
 }
+
+/// How long a guest may run without answering adb before it is called unreachable.
+const UNREACHABLE_AFTER_SECS: u64 = 600;
 
 impl QemuEngine {
     pub fn new(paths: EnginePaths, system: Box<dyn System>) -> Self {
@@ -36,7 +42,7 @@ impl QemuEngine {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| paths.home().to_path_buf());
-        Self { paths, system, root }
+        Self { paths, system, root, watching: std::cell::Cell::new(None) }
     }
 
     /// The shipping backend for a product folder, on the real machine.
@@ -445,6 +451,13 @@ impl Engine for QemuEngine {
                 detail: Message::new("Android is not running."),
             };
         };
+        let seen_for = match self.watching.get() {
+            Some((watched, since)) if watched == pid => since.elapsed().as_secs(),
+            _ => {
+                self.watching.set(Some((pid, std::time::Instant::now())));
+                0
+            }
+        };
         match self.adb_state() {
             Some(true) => {
                 let measured = self.record_boot_time(pid);
@@ -456,10 +469,24 @@ impl Engine for QemuEngine {
                 };
                 GuestStatus { state: GuestState::Running, detail: Message::new(&detail) }
             }
+            Some(false) if seen_for >= UNREACHABLE_AFTER_SECS => GuestStatus {
+                state: GuestState::Unreachable,
+                detail: Message::new(&format!(
+                    "Android has been running for {} minutes (process {pid}) and has never answered adb, so nothing can be installed or opened. Stop it, then check that the images folder holds a working image.",
+                    seen_for / 60
+                )),
+            },
             Some(false) => GuestStatus {
                 state: GuestState::Starting,
                 detail: Message::new(&format!(
                     "Android is starting (process {pid}). It is not answering adb yet; the first boot takes several minutes."
+                )),
+            },
+            None if seen_for >= UNREACHABLE_AFTER_SECS => GuestStatus {
+                state: GuestState::Unreachable,
+                detail: Message::new(&format!(
+                    "Android has been running for {} minutes (process {pid}) and adb has never been usable, so nothing can be installed or opened. adb.exe belongs in platform-tools beside the exe.",
+                    seen_for / 60
                 )),
             },
             None => GuestStatus {

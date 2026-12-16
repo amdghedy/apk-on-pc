@@ -23,33 +23,62 @@ There are two programs in this repository, and they share the same engine folder
 - **`app\` - the PowerShell build.** Complete today: the window, the Store, the engine installer,
   and 78 checks that pass offline in a fresh clone. If anything below disappoints, this is the
   one to fall back to.
-- **`rust\` - the Rust build.** One small `.exe`, no PowerShell in the path. It starts Android
-  itself, but the Store and the engine download are not ported yet. Build instructions are in
+- **`rust\` - the Rust build.** One small `.exe`, no PowerShell in the path, and no runtime to
+  install. It starts Android itself, unpacks the engine from `engine-parts\`, reads APKs, has the
+  Store, and can show one app in a window of its own. Build instructions are in
   [docs/RUST-BUILD.md](docs/RUST-BUILD.md); the design is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## What it does
 
 - Starts an Android guest in QEMU from a portable folder that sits next to the app.
 - Lists every `.apk` in `apks\`, reading each one's real package name and launcher screen.
-- Opens a chosen app inside the running Android guest.
+- Opens a chosen app inside the running Android guest, or in a window of its own beside the app.
 - Says, in the window, what is missing and what to do about it. It never fails into a console
   that flashes and disappears.
 - Stops the guest again.
 
+## Two ways to see an app
+
+Both are always there, and neither is a fallback for the other.
+
+- **Open in Android** shows the app inside the guest's own window. This needs nothing beyond the
+  guest running, so it is the way that works on any Windows machine.
+- **Own window** decodes the app's screen in this app and shows it in a separate window, with the
+  guest still running behind it. It uses the H.264 decoder that Windows already ships (Media
+  Foundation), so nothing is installed. If that decoder is missing (Windows N and KN editions ship
+  without it) the button says so in one sentence and Open in Android still works.
+
+The window says which of the two you are looking at: the per-app window carries its own line
+saying the picture is decoded by Windows, and closing it leaves the app running in the guest.
+
 ## The Store tab
 
-The store lists apps from F-Droid. Press **Load the catalogue** once: it fetches F-Droid's
-index (18 MB on the wire, about 77 MB of JSON inside, so it takes a minute), keeps a compact
-copy in `store/catalogue.json`, and from then on searches are instant and offline.
+The store lists apps from F-Droid and nowhere else. Press **Load catalogue** once: it fetches
+F-Droid's index with the HTTPS support that is already in Windows, keeps it in
+`store\index-v1.json`, and from then on searches are instant and offline.
 
-Installing downloads the APK from F-Droid, checks it against the SHA-256 in the index, keeps it
-in `store/cache` so a second install does not fetch it again, and hands it to the guest with
-`adb install`. An app that has no APK in the index is not mirrored here: the store opens its
-own F-Droid page in the browser instead. That is deliberate. Nothing third-party is bundled or
-re-hosted, which is what keeps this project out of trouble.
+Installing downloads the APK from F-Droid's own repository, checks it against the SHA-256 the
+index published, keeps the file in `apks\` so a second install does not fetch it again, and hands
+it to the guest with `adb install`. A file that does not match its fingerprint is thrown away
+before it can reach Android.
+
+An app the catalogue does not list is not fetched from anywhere else. The store says so in one
+sentence and points at the vendor's own page, which you open in your browser and bring back with
+**+ Add APK**. Nothing third-party is mirrored or bundled here, which is what keeps this project
+out of trouble.
 
 The store cannot install anything until Android is running and reachable, and it says so in one
 line rather than failing quietly.
+
+## When something goes wrong
+
+- A crash writes `RunAPKPC-error.log` beside the exe and shows the same words in a message box, so
+  a window that never opens still leaves something to send back.
+- Everything the app notices is also written to that log: a missing engine, a missing image, no
+  adb, a guest that never answers, a decoder that is not there. The line on screen is the same
+  sentence, and it says what to do next.
+- A guest that runs for ten minutes without ever answering adb is called "not answering" rather
+  than left looking like it is still starting.
 
 ## What is unproven
 
@@ -60,17 +89,17 @@ Stated here rather than discovered later:
   exe and shows the same text in a message box.
 - **The boot path has never started a real guest.** Its order, its refusals and every sentence it
   can print are tested against a scripted machine, not an emulator.
-- **The per-app window does not exist yet.** Apps open inside Android's own window, which works
-  by construction because it is the emulator's own window. The planned upgrade decodes the
-  helper's H.264 stream with the decoder Windows already ships (Media Foundation). The bitstream
-  and colour maths are tested; the COM pipeline compiles for Windows and has never been run, and
-  it is not reachable from the window until the streaming half exists.
+- **The per-app window has never been opened.** The pipeline from `adb forward` to a decoded
+  picture is built and tested against a scripted link and a fake decoder, and the Media
+  Foundation decoder compiles for Windows, but no frame has ever been decoded on a real machine.
+  If it does not work there, Open in Android is unaffected.
 
 ## What it does not do
 
-- It does not show an Android app in its own Windows window yet. Apps open in the guest's own
-  window. Streaming one app into a separate Windows window is the next milestone, and the
-  helper in `helper\` is the piece that makes it possible.
+- It does not run without the guest: an app in its own window still needs Android running,
+  because that is where the picture comes from. The helper in `helper\` produces it.
+- It cannot type into an app shown in its own window. The picture arrives, the keyboard and mouse
+  do not: for that, use Open in Android, where the guest's own window takes the input.
 - It does not install Android or any driver. The guest runs in software emulation, so the first
   boot takes several minutes and the interface is unhurried. That is the price of needing no
   administrator rights and no BIOS change.

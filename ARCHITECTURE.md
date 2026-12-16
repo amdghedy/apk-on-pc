@@ -51,7 +51,8 @@ red before the mistake ships.
 | `droiddock-qemu` | the shipped backend: the boot path, adb, probe, stop, install | real, tested against a scripted machine |
 | `droiddock-native` | the stub backend | stub, tested |
 | `droiddock-dex` | the preserved from-zero DEX runtime | kept, not wired in, see its STATUS.md |
-| `droiddock-app` | the window | builds, never run |
+| `droiddock-store` | F-Droid's index, the SHA-256 check, and the download over WinHTTP | real, tested |
+| `droiddock-app` | the window, and the per-app window | builds, never run |
 
 `droiddock-dex` is its own crate for a reason: it is a research artifact, it has its own limits
 documented in `crates/droiddock-dex/STATUS.md`, and nothing in the product depends on it. If it
@@ -96,8 +97,33 @@ The path, and where it stands:
 5. NV12 becomes BGRA and goes into a window of its own.
 
 `droiddock-helper` owns the protocol (tested), `droiddock-stream` owns the order and every sentence
-(testing with a scripted link and a fake decoder), `droiddock-mf` owns the decoding. What does not
-exist yet is step 5, the window, and the wiring of all three into the app.
+(tested with a scripted link and a fake decoder), `droiddock-mf` owns the decoding, and
+`droiddock-backends` builds the decoder and the link so the window never names either.
+
+Step 5 lives in `crates/droiddock-app/src/viewer.rs`. The window carries a `StreamPlan` - adb, port,
+the guest's own screen size from `adb shell wm size`, density, frame rate - and a worker thread
+builds the link and the decoder there, because a socket and a COM object are not moved between
+threads. Frames land in a one-slot cell holding the newest picture, a `nwg::Notice` wakes the
+window, and the window turns BGRA into a 32-bit bitmap. Late frames are dropped rather than queued.
+
+The guest window stays a first-class path: the Apps page has both buttons, the per-app window says
+on its own line that the picture is decoded by Windows, and every way the stream can fail ends in a
+sentence pointing back at Open in Android.
+
+## The Store
+
+One catalogue, F-Droid's `index-v1.json`, fetched with WinHTTP (part of Windows, so no TLS library
+and no certificate bundle is shipped) and kept in `store\index-v1.json`. `droiddock-store` parses
+the index, searches it, and installs like this:
+
+1. Download the APK from `https://f-droid.org/repo/<apkName>`.
+2. Hash it and compare with the `hash` field the index published. A mismatch throws the file away
+   and nothing is installed.
+3. Keep the file in `apks\` so a second install costs nothing.
+4. Hand the path to `Engine::install_apk`, the same path `+ Add APK` uses.
+
+An app the catalogue does not list is never fetched from anywhere else: `catalogue::not_in_catalogue`
+is the sentence, and it points at the vendor's own page. That rule is a test, not a comment.
 
 ## Why the layout is its own crate
 
@@ -129,3 +155,11 @@ The same goes for the boot path: the order of events and every sentence are test
 process has ever been started by this code, because there is nothing here that can run one. The
 first real boot happens on the owner's PC. When it happens, what the window says is the evidence,
 and the serial log in `engine\serial.log` is the record.
+
+The per-app window and the Store are in the same position: they compile and link for Windows, their
+logic is tested with a scripted link, a fake decoder and a fixed index, and no frame has been
+decoded and no APK downloaded by this code. The first download and the first decoded picture happen
+on the owner's machine.
+
+Every failure the app notices is written to `RunAPKPC-error.log` beside the exe with a UTC stamp, so
+the first report from that machine can carry the exact words instead of a description.

@@ -1,0 +1,252 @@
+//! Fetching over HTTPS, with what Windows already has.
+//!
+//! WinHTTP is part of Windows, so the app stays a single exe with nothing to install: no TLS
+//! library is linked in and no certificate store is shipped. Every failure comes back as a
+//! sentence, because the window has nowhere to put a code.
+
+use crate::Fetch;
+
+/// The agent name the catalogue sees.
+const AGENT: &str = "RunAPKPC/0.2 (Windows launcher for Android apps)";
+
+/// Split an https URL into the host and the path WinHTTP wants.
+fn split(url: &str) -> Result<(String, String, u16), String> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| format!("'{url}' is not an address this app can open"))?;
+    let secure = match scheme.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => false,
+        other => return Err(format!("'{other}' addresses are not used here: {url}")),
+    };
+    let (host, path) = match rest.split_once('/') {
+        Some((host, path)) => (host, format!("/{path}")),
+        None => (rest, "/".to_string()),
+    };
+    if host.is_empty() {
+        return Err(format!("'{url}' has no site name in it"));
+    }
+    let host = host.rsplit('@').next().unwrap_or(host).to_string();
+    Ok((host, path, if secure { 443 } else { 80 }))
+}
+
+/// The real fetcher.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WinHttp;
+
+impl Fetch for WinHttp {
+    fn get(&mut self, url: &str) -> Result<Vec<u8>, String> {
+        get(url)
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use super::{split, AGENT};
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+
+    #[link(name = "winhttp")]
+    extern "system" {
+        fn WinHttpOpen(
+            agent: *const u16,
+            access: u32,
+            proxy: *const u16,
+            bypass: *const u16,
+            flags: u32,
+        ) -> Handle;
+        fn WinHttpConnect(session: Handle, host: *const u16, port: u16, reserved: u32) -> Handle;
+        fn WinHttpOpenRequest(
+            connect: Handle,
+            verb: *const u16,
+            path: *const u16,
+            version: *const u16,
+            referrer: *const u16,
+            accept_types: *const u16,
+            flags: u32,
+        ) -> Handle;
+        fn WinHttpSetOption(handle: Handle, option: u32, buffer: *mut c_void, len: u32) -> i32;
+        fn WinHttpSetTimeouts(handle: Handle, resolve: i32, connect: i32, send: i32, receive: i32)
+            -> i32;
+        fn WinHttpSendRequest(
+            request: Handle,
+            headers: *const u16,
+            headers_len: u32,
+            optional: *mut c_void,
+            optional_len: u32,
+            total: u32,
+            context: usize,
+        ) -> i32;
+        fn WinHttpReceiveResponse(request: Handle, reserved: *mut c_void) -> i32;
+        fn WinHttpQueryHeaders(
+            request: Handle,
+            info_level: u32,
+            name: *const u16,
+            buffer: *mut c_void,
+            buffer_len: *mut u32,
+            index: *mut u32,
+        ) -> i32;
+        fn WinHttpReadData(request: Handle, buffer: *mut c_void, to_read: u32, read: *mut u32)
+            -> i32;
+        fn WinHttpCloseHandle(handle: Handle) -> i32;
+    }
+
+    const ACCESS_AUTOMATIC_PROXY: u32 = 4;
+    const FLAG_SECURE: u32 = 0x0080_0000;
+    const QUERY_STATUS_CODE: u32 = 19;
+    const QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+    const OPTION_REDIRECT_POLICY: u32 = 110;
+    const REDIRECT_ALLOW_SAME_SCHEME: u32 = 1;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// A handle that is closed however the function below leaves.
+    struct Owned(Handle);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { WinHttpCloseHandle(self.0) };
+            }
+        }
+    }
+
+    pub fn get(url: &str) -> Result<Vec<u8>, String> {
+        let (host, path, port) = split(url)?;
+        let agent = wide(AGENT);
+        let host_w = wide(&host);
+        let path_w = wide(&path);
+        let verb = wide("GET");
+
+        let session = Owned(unsafe {
+            WinHttpOpen(agent.as_ptr(), ACCESS_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0)
+        });
+        if session.0.is_null() {
+            return Err(format!("Windows would not start a connection to {host}"));
+        }
+        unsafe {
+            WinHttpSetTimeouts(session.0, 10_000, 10_000, 30_000, 120_000);
+            let mut policy = REDIRECT_ALLOW_SAME_SCHEME;
+            WinHttpSetOption(
+                session.0,
+                OPTION_REDIRECT_POLICY,
+                &mut policy as *mut u32 as *mut c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+
+        let connect = Owned(unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) });
+        if connect.0.is_null() {
+            return Err(format!("Windows could not reach {host}"));
+        }
+
+        let flags = if port == 443 { FLAG_SECURE } else { 0 };
+        let request = Owned(unsafe {
+            WinHttpOpenRequest(
+                connect.0,
+                verb.as_ptr(),
+                path_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                flags,
+            )
+        });
+        if request.0.is_null() {
+            return Err(format!("Windows would not build a request for {url}"));
+        }
+
+        if unsafe {
+            WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null_mut(), 0, 0, 0)
+        } == 0
+        {
+            return Err(format!("{host} did not accept the request for {url}"));
+        }
+        if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+            return Err(format!("{host} did not answer the request for {url}"));
+        }
+
+        let mut status: u32 = 0;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        let asked = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                QUERY_STATUS_CODE | QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut status as *mut u32 as *mut c_void,
+                &mut len,
+                std::ptr::null_mut(),
+            )
+        };
+        if asked == 0 {
+            return Err(format!("{host} answered without a status, so nothing was used"));
+        }
+        if status != 200 {
+            return Err(match status {
+                404 => format!("{url} is not there any more (404)"),
+                403 => format!("{host} refused the request (403)"),
+                other => format!("{host} answered {other} instead of the file"),
+            });
+        }
+
+        let mut out = Vec::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let mut read: u32 = 0;
+            let ok = unsafe {
+                WinHttpReadData(
+                    request.0,
+                    buffer.as_mut_ptr() as *mut c_void,
+                    buffer.len() as u32,
+                    &mut read,
+                )
+            };
+            if ok == 0 {
+                return Err(format!("the download from {host} stopped part way through"));
+            }
+            if read == 0 {
+                break;
+            }
+            out.extend_from_slice(&buffer[..read as usize]);
+        }
+        if out.is_empty() {
+            return Err(format!("{host} sent an empty file for {url}"));
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(windows)]
+pub use imp::get;
+
+#[cfg(not(windows))]
+pub fn get(_url: &str) -> Result<Vec<u8>, String> {
+    Err("this build was not made for Windows, so it cannot download anything".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split;
+
+    #[test]
+    fn an_address_is_split_into_what_winhttp_wants() {
+        let (host, path, port) = split("https://f-droid.org/repo/index-v1.json").unwrap();
+        assert_eq!(host, "f-droid.org");
+        assert_eq!(path, "/repo/index-v1.json");
+        assert_eq!(port, 443);
+    }
+
+    #[test]
+    fn an_address_with_no_path_still_asks_for_the_root() {
+        assert_eq!(split("https://f-droid.org").unwrap().1, "/");
+    }
+
+    #[test]
+    fn anything_that_is_not_a_web_address_is_refused_in_a_sentence() {
+        assert!(split("file:///C:/x").unwrap_err().contains("not used here"));
+        assert!(split("nonsense").unwrap_err().contains("not an address"));
+        assert!(split("https:///x").unwrap_err().contains("no site name"));
+    }
+}
