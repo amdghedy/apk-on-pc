@@ -51,6 +51,21 @@ re-hosted, which is what keeps this project out of trouble.
 The store cannot install anything until Android is running and reachable, and it says so in one
 line rather than failing quietly.
 
+## What is unproven
+
+Stated here rather than discovered later:
+
+- **The window has never been opened.** There is no Windows machine where this is built, so the
+  window is a build-time fact only. A failure to start writes `droiddock-error.log` beside the
+  exe and shows the same text in a message box.
+- **The boot path has never started a real guest.** Its order, its refusals and every sentence it
+  can print are tested against a scripted machine, not an emulator.
+- **The per-app window does not exist yet.** Apps open inside Android's own window, which works
+  by construction because it is the emulator's own window. The planned upgrade decodes the
+  helper's H.264 stream with the decoder Windows already ships (Media Foundation), and that code
+  lives in `rust/crates/droiddock-mf`: the bitstream and colour maths are tested, the COM pipeline
+  has never been compiled or run, and it is switched off until it can be.
+
 ## What it does not do
 
 - It does not show an Android app in its own Windows window yet. Apps open in the guest's own

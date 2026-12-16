@@ -405,6 +405,10 @@ impl Dock {
     }
 
     pub fn refresh_all(&self) {
+        // Say up front how an app will be shown, rather than let it come as a surprise.
+        if let Err(why) = backends::per_app_window() {
+            self.message(&format!("Apps open in Android's own window: {why}."));
+        }
         self.refresh_engine();
         self.refresh_apps();
         self.load_settings();

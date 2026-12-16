@@ -33,6 +33,19 @@ pub fn chosen(paths: EnginePaths) -> Box<dyn Engine> {
     by_kind(chosen_kind(), paths)
 }
 
+/// Can an app be shown in its own Windows window on this machine?
+///
+/// Two things have to be true: the decoder has to be there, and the streaming path has to be
+/// wired. Today only the first is answered, so this reports the sentence the window should show
+/// rather than a silent downgrade.
+pub fn per_app_window() -> Result<(), String> {
+    if droiddock_mf::available() {
+        Err("the decoder is present, but the per-app window is not wired up in this build yet".to_string())
+    } else {
+        Err(droiddock_mf::unavailable_reason())
+    }
+}
+
 /// Every backend this build can offer, for a future picker.
 pub fn available() -> Vec<EngineKind> {
     vec![EngineKind::Qemu, EngineKind::Native]

@@ -7,6 +7,7 @@ members = [
     "crates/droiddock-qemu",
     "crates/droiddock-native",
     "crates/droiddock-dex",
+    "crates/droiddock-mf",
     "crates/droiddock-app",
 ]
 

@@ -61,6 +61,21 @@ cargo test --workspace --exclude droiddock-app
 for the Windows target. The architecture check that guards the window lives in
 `droiddock-backends/tests/no_qemu_in_app.rs` and runs here, on Linux, by reading the manifests.
 
+## The Media Foundation decoder, and the dlltool wall
+
+`droiddock-mf` holds the per-app window's decoder. Its bitstream and colour code builds and tests
+anywhere. Its COM pipeline needs the `windows` crate, and that crate's build calls
+`x86_64-w64-mingw32-dlltool`, which this build box refuses to execute
+(`error calling dlltool ... Permission denied (os error 13)` - the same wall that stopped egui).
+So the pipeline sits behind the `mf-windows` feature and is off:
+
+```sh
+# On a machine where dlltool can run:
+cargo build -p droiddock-mf --target x86_64-pc-windows-gnu --features mf-windows
+```
+
+Until that build happens somewhere, the decoder path is unproven by definition.
+
 ## What the executable is
 
 - PE32+, x86-64, subsystem `WINDOWS_GUI` (2), so double-clicking it does not open a console.

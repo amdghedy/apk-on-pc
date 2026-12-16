@@ -9,3 +9,4 @@ description = "The only crate that names a concrete engine. The window depends o
 droiddock-core = { path = "../droiddock-core" }
 droiddock-qemu = { path = "../droiddock-qemu" }
 droiddock-native = { path = "../droiddock-native" }
+droiddock-mf = { path = "../droiddock-mf" }
