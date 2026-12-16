@@ -172,15 +172,38 @@ pub fn fetch_image(
         // Kept, not deleted. The writer's count and the size on disk are both in the sentence,
         // because when they disagree the sentence says which side lost the file.
         write_count(&count_path, attempt.bytes_in_file().max(on_disk));
-        let next = if on_disk > 0 {
-            "Nothing was deleted; press Get the Android image again to carry on from there."
+        let wrote = attempt.bytes_in_file();
+        let (first, next) = if wrote > 0 && on_disk == 0 {
+            // The writer put bytes in it and the file is not there any more. Nothing in this
+            // program deletes a file it has just written, so something else did.
+            (
+                format!(
+                    "The download wrote {} MB and the file is gone: something removed it.",
+                    wrote / MEGABYTE
+                ),
+                String::from(
+                    "Antivirus is the usual cause: it can take a finished download away the moment it is closed. Exclude this folder from scanning, then press Get the Android image again.",
+                ),
+            )
+        } else if on_disk < wrote {
+            (
+                format!(
+                    "The download wrote {} MB but only {} is on disk.",
+                    wrote / MEGABYTE,
+                    bytes_words(on_disk)
+                ),
+                String::from(
+                    "Something is taking part of the file away as it arrives; antivirus is the usual cause. Exclude this folder from scanning.",
+                ),
+            )
         } else {
-            "Nothing is left to carry on from; press Get the Android image again to start again."
+            (
+                format!("The download wrote {} MB, which is not the whole image.", wrote / MEGABYTE),
+                String::from("Nothing was deleted; press Get the Android image again to carry on from there."),
+            )
         };
         return Err(format!(
-            "The download wrote {} MB but the file on disk is {}.\nPath: {} (exists: {})\n{next}",
-            attempt.bytes_in_file() / MEGABYTE,
-            bytes_words(on_disk),
+            "{first}\n{next}\nPath: {} (exists: {})",
             part.display(),
             if on_disk > 0 { "yes" } else { "no" }
         ));
@@ -340,10 +363,11 @@ mod tests {
         let error = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).unwrap_err();
         let first = error.lines().next().unwrap();
         assert!(first.contains("The download wrote "), "{error}");
-        assert!(first.contains("the file on disk is 0 bytes"), "{error}");
+        assert!(first.contains("the file is gone: something removed it"), "{error}");
+        assert!(error.contains("Antivirus is the usual cause"), "{error}");
+        assert!(error.contains("Exclude this folder"), "{error}");
         assert!(error.contains("image.iso.part"), "the path is named: {error}");
         assert!(error.contains("exists: no"), "{error}");
-        assert!(error.contains("start again"), "{error}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

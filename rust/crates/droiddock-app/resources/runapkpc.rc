@@ -1,0 +1,35 @@
+/* The resources Windows reads before it runs anything: what this program is, and what it is
+   allowed to ask for. Written with numeric constants rather than the headers so the same file
+   compiles wherever windres is, with no include path to get wrong. */
+
+1 VERSIONINFO
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Run APKPC\0"
+            VALUE "FileDescription", "Run APKPC, a launcher for Android apps on Windows\0"
+            VALUE "FileVersion", "0.2.0.0\0"
+            VALUE "InternalName", "RunAPKPC\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026. MIT licence, no warranty.\0"
+            VALUE "OriginalFilename", "RunAPKPC.exe\0"
+            VALUE "ProductName", "Run APKPC\0"
+            VALUE "ProductVersion", "0.2.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+/* RT_MANIFEST */
+1 24 "runapkpc.manifest"

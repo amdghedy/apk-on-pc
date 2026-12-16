@@ -57,6 +57,11 @@ pub struct QemuEngine {
     qmp_port: std::cell::Cell<Option<u16>>,
     /// How many times this guest has reset, as the socket reported it.
     resets: std::cell::Cell<usize>,
+    /// The last answer adb gave about the guest, and when it was asked. Asking every five seconds
+    /// is two process launches every five seconds, about twenty-four a minute, which is the shape
+    /// endpoint protection reads as beaconing. The clock on screen still moves every five seconds;
+    /// the question is just asked less often.
+    adb_asked: std::cell::Cell<Option<(u64, AdbStage)>>,
 }
 
 /// How long a guest may run without answering adb before it is called unreachable.
@@ -111,6 +116,12 @@ pub fn starting_words(seconds: u64, stage: AdbStage) -> String {
 /// is told to, so a long wait here means something is wrong rather than something is slow.
 const STATE_CONNECT_SECS: u64 = 60;
 
+/// How often adb is asked whether the guest is up: every fifteen seconds while it is starting,
+/// every thirty once it is up. Two processes each time, so this is the difference between two
+/// dozen process launches a minute and four.
+const ADB_ASK_WHILE_STARTING_MS: u64 = 15_000;
+const ADB_ASK_WHEN_UP_MS: u64 = 30_000;
+
 impl QemuEngine {
     pub fn new(paths: EnginePaths, system: Box<dyn System>) -> Self {
         let root = paths
@@ -126,6 +137,7 @@ impl QemuEngine {
             monitor: std::cell::RefCell::new(None),
             qmp_port: std::cell::Cell::new(None),
             resets: std::cell::Cell::new(0),
+            adb_asked: std::cell::Cell::new(None),
         }
     }
 
@@ -399,6 +411,23 @@ impl QemuEngine {
     /// reachable, and a window that says Android is running while nothing is running is the worst
     /// kind of wrong.
     pub fn adb_stage(&self) -> AdbStage {
+        let now = self.system.now_millis();
+        if let Some((asked_at, stage)) = self.adb_asked.get() {
+            let wait = match stage {
+                AdbStage::Online => ADB_ASK_WHEN_UP_MS,
+                _ => ADB_ASK_WHILE_STARTING_MS,
+            };
+            if now.saturating_sub(asked_at) < wait {
+                return stage;
+            }
+        }
+        let stage = self.ask_adb();
+        self.adb_asked.set(Some((now, stage)));
+        stage
+    }
+
+    /// The question itself, with the two processes it costs.
+    fn ask_adb(&self) -> AdbStage {
         let Some(adb) = self.adb() else {
             return AdbStage::Missing;
         };
@@ -850,7 +879,7 @@ impl QemuEngine {
 
         if parts.is_empty() {
             return Err(EngineError::refused(format!(
-                "There are no engine parts in {}. The PowerShell build can download the engine, or copy a portable QEMU folder in and rename it to qemu.",
+                "There are no engine parts in {}. The engine ships beside the app as an engine-parts folder: copy it next to the exe, or copy a portable QEMU folder in and rename it to qemu.",
                 parts_dir.display()
             )));
         }
@@ -1204,6 +1233,8 @@ impl Engine for QemuEngine {
     fn stop(&self) -> Result<(), EngineError> {
         self.monitor.replace(None);
         self.resets.set(0);
+        // A stopped guest must be asked about afresh the moment it starts again.
+        self.adb_asked.set(None);
         self.qmp_port.set(None);
         self.system.remove(&self.qmp_port_path());
         let Some(pid) = self.guest_pid() else {

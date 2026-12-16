@@ -126,7 +126,7 @@ fn an_engine_already_in_place_is_left_alone() {
 fn with_no_parts_it_says_where_the_parts_should_be() {
     let error = install_with(&Rc::new(FakeSystem::new()), &mut ScriptedFetch::new()).unwrap_err();
     assert!(error.contains("engine-parts"), "{error}");
-    assert!(error.contains("PowerShell build"), "{error}");
+    assert!(error.contains("engine-parts folder"), "{error}");
 }
 
 #[test]

@@ -217,6 +217,32 @@ fn a_boot_that_succeeds_says_how_long_it_took_and_writes_it_down() {
 }
 
 #[test]
+fn adb_is_asked_less_often_than_the_window_ticks() {
+    // Two process launches every five seconds is what endpoint protection reads as beaconing. The
+    // window still ticks every five seconds; the question is asked every fifteen while starting.
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n\n".to_string())))
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n\n".to_string()))),
+    );
+    machine.clock.set(1_000_000);
+    let engine = engine_with(&machine);
+
+    engine.status();
+    assert_eq!(machine.run_count(), 2, "one ask, which is two processes");
+    machine.clock.set(1_005_000);
+    engine.status();
+    assert_eq!(machine.run_count(), 2, "five seconds later it must not ask again");
+    machine.clock.set(1_016_000);
+    engine.status();
+    assert_eq!(machine.run_count(), 4, "after fifteen seconds it asks again");
+}
+
+#[test]
 fn a_guest_that_is_not_there_is_never_called_reachable() {
     // The exact text adb prints when the device does not exist. A search for the word "device"
     // finds it, which is how a guest that was not running came to be reported as reachable.
