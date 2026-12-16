@@ -13,6 +13,7 @@ param(
     [switch]$Stop,
     [switch]$Status,
     [string]$Open = '',
+    [string]$Install = '',
     [string]$Package = '',
     [string]$Activity = '',
     [switch]$Json
@@ -287,6 +288,35 @@ if ($Boot) {
         exit 1
     }
     Write-Result -Ok $true -Data @{ pid = $proc.Id; already = $false; message = 'Android is starting. The first boot takes several minutes.' } -Error ''
+    exit 0
+}
+
+if ($Install -ne '') {
+    $cfg = Get-Config
+    $adb = Find-Adb -Configured ([string]$cfg['adb'])
+    if ($adb -eq '') {
+        Write-Result -Ok $false -Data $null -Error 'adb.exe was not found, so apps cannot be installed yet. See the adb line in the window for where to get it.'
+        exit 1
+    }
+    if (-not (Test-Path -LiteralPath $Install)) {
+        Write-Result -Ok $false -Data $null -Error ("The app file is gone: " + $Install)
+        exit 1
+    }
+    $proc = Get-GuestProcess
+    if (-not $proc) {
+        Write-Result -Ok $false -Data $null -Error 'Android is not running, so nothing can be installed yet. Press Start Android, wait for it to finish booting, then try again.'
+        exit 1
+    }
+    if (-not (Connect-Adb -Adb $adb -Port $cfg['port'])) {
+        Write-Result -Ok $false -Data $null -Error ("Android is running but not answering on port " + $cfg['port'] + " yet. On the first boot this can take several minutes.")
+        exit 1
+    }
+    $out = Invoke-Adb -Adb $adb -Port $cfg['port'] -AdbArgs @('install', '-r', $Install)
+    if ($out -notmatch 'Success') {
+        Write-Result -Ok $false -Data @{ adb = $out } -Error ("Android refused the app file: " + $out)
+        exit 1
+    }
+    Write-Result -Ok $true -Data @{ adb = $out; message = ((Split-Path -Leaf $Install) + ' is installed in Android.') } -Error ''
     exit 0
 }
 

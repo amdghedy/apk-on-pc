@@ -24,6 +24,21 @@ Windows; until then this file is the drawing, and whoever runs it first should r
   that flashes and disappears.
 - Stops the guest again.
 
+## The Store tab
+
+The store lists apps from F-Droid. Press **Load the catalogue** once: it fetches F-Droid's
+index (18 MB on the wire, about 77 MB of JSON inside, so it takes a minute), keeps a compact
+copy in `store/catalogue.json`, and from then on searches are instant and offline.
+
+Installing downloads the APK from F-Droid, checks it against the SHA-256 in the index, keeps it
+in `store/cache` so a second install does not fetch it again, and hands it to the guest with
+`adb install`. An app that has no APK in the index is not mirrored here: the store opens its
+own F-Droid page in the browser instead. That is deliberate. Nothing third-party is bundled or
+re-hosted, which is what keeps this project out of trouble.
+
+The store cannot install anything until Android is running and reachable, and it says so in one
+line rather than failing quietly.
+
 ## What it does not do
 
 - It does not show an Android app in its own Windows window yet. Apps open in the guest's own

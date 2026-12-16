@@ -413,6 +413,220 @@ function Get-AppList {
     $apps.ToArray()
 }
 
+# -------------------------------------------------------------------- store ---
+function Get-StoreFolder {
+    param([string]$Root)
+    $folder = Join-Path $Root 'store'
+    if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+    $folder
+}
+
+function ConvertFrom-StoreIndex {
+    # Turns the F-Droid index into the compact catalogue the store searches.
+    # One entry per package, newest version first. An app with no APK in the index becomes a
+    # link-only entry: the store offers its own page instead of a download.
+    param([string]$IndexPath, [string]$CataloguePath)
+
+    $index = Get-Content -LiteralPath $IndexPath -Raw | ConvertFrom-Json
+    $apps = @()
+    if ($index.PSObject.Properties['apps']) { $apps = @($index.apps) }
+    if ($apps.Count -eq 0) { throw 'That file is not an F-Droid index: it has no apps list.' }
+
+    $byPackage = @{}
+    if ($index.PSObject.Properties['packages']) {
+        foreach ($property in $index.packages.PSObject.Properties) { $byPackage[$property.Name] = @($property.Value) }
+    }
+
+    $catalogue = New-Object System.Collections.Generic.List[object]
+    foreach ($app in $apps) {
+        $package = [string]$app.package
+        if ($package -eq '') { continue }
+        $entry = [ordered]@{
+            package = $package
+            name = [string]$app.name
+            summary = [string]$app.summary
+            license = [string]$app.license
+            versionName = ''
+            versionCode = 0
+            size = 0
+            hash = ''
+            apkName = ''
+            minSdk = 0
+        }
+        if ($byPackage.ContainsKey($package)) {
+            $versions = $byPackage[$package]
+            $best = $null
+            foreach ($candidate in $versions) {
+                if ($null -eq $best) { $best = $candidate; continue }
+                if ([int]$candidate.versionCode -gt [int]$best.versionCode) { $best = $candidate }
+            }
+            if ($null -ne $best) {
+                $entry.versionName = [string]$best.versionName
+                $entry.versionCode = [int]$best.versionCode
+                $entry.size = [int64]$best.size
+                $entry.hash = [string]$best.hash
+                $entry.apkName = [string]$best.apkName
+                $entry.minSdk = [int]$best.minSdkVersion
+            }
+        }
+        $catalogue.Add([pscustomobject]$entry)
+    }
+
+    $packed = $catalogue.ToArray() | ConvertTo-Json -Depth 4 -Compress
+    Set-Content -LiteralPath $CataloguePath -Value $packed -Encoding UTF8
+    $catalogue.Count
+}
+
+function Get-StoreCatalogue {
+    # The cached catalogue, or an empty list when nothing has been imported yet.
+    param([string]$Root)
+
+    $file = Join-Path (Get-StoreFolder -Root $Root) 'catalogue.json'
+    if (-not (Test-Path -LiteralPath $file)) { return @() }
+    try {
+        $loaded = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+    } catch {
+        return @()
+    }
+    if ($null -eq $loaded) { return @() }
+    @($loaded)
+}
+
+function Find-StoreApp {
+    # Name first, package second, summary last. Starts-with beats contains.
+    param([object[]]$Catalogue, [string]$Query, [int]$Limit = 40)
+
+    $wanted = $Query.Trim().ToLower()
+    if ($wanted -eq '') { return @() }
+
+    $scored = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in $Catalogue) {
+        $name = ([string]$entry.name).ToLower()
+        $package = ([string]$entry.package).ToLower()
+        $summary = ([string]$entry.summary).ToLower()
+
+        $score = 0
+        if ($name -eq $wanted) { $score = 100 }
+        elseif ($name.StartsWith($wanted)) { $score = 80 }
+        elseif ($name.Contains($wanted)) { $score = 60 }
+        elseif ($package.Contains($wanted)) { $score = 40 }
+        elseif ($summary.Contains($wanted)) { $score = 20 }
+        if ($score -eq 0) { continue }
+        $scored.Add([pscustomobject]@{ score = $score; entry = $entry })
+    }
+    $ordered = $scored | Sort-Object -Property @{ Expression = 'score'; Descending = $true },
+                                              @{ Expression = { $_.entry.name } }
+    @($ordered | Select-Object -First $Limit | ForEach-Object { $_.entry })
+}
+
+function Get-StoreEntry {
+    param([object[]]$Catalogue, [string]$Package)
+
+    foreach ($entry in $Catalogue) {
+        if ($entry.package -eq $Package) { return $entry }
+    }
+    $null
+}
+
+function Get-StoreEntryState {
+    # What can be done with one catalogue entry, in words the window can show.
+    param([object]$Entry)
+
+    if ($null -eq $Entry) { return 'nothing selected' }
+    if ([string]$Entry.apkName -eq '') { return 'opens the vendor page' }
+    if ([int64]$Entry.size -le 0) { return 'no download size published' }
+    ('download ' + (Format-Size -Mb ([math]::Round($Entry.size / 1MB, 1))) + ', then install')
+}
+
+function Install-StoreApp {
+    # Downloads one APK from the index, checks its SHA-256, then hands it to the engine to
+    # install in the guest. Nothing is installed from a file whose hash does not match.
+    param(
+        [string]$Root,
+        [object]$Entry,
+        [string]$BaseAddress = 'https://f-droid.org/repo',
+        [scriptblock]$Progress
+    )
+
+    if ($null -eq $Entry) { throw 'No app was chosen.' }
+    if ([string]$Entry.apkName -eq '') {
+        throw ('There is no download for ' + $Entry.package + ' in the index. Its own page is the way to get it.')
+    }
+
+    $cache = Join-Path (Get-StoreFolder -Root $Root) 'cache'
+    if (-not (Test-Path -LiteralPath $cache)) { New-Item -ItemType Directory -Path $cache -Force | Out-Null }
+    $target = Join-Path $cache ([string]$Entry.apkName)
+
+    if (Test-Path -LiteralPath $target) {
+        $have = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower()
+        if ($have -eq ([string]$Entry.hash).ToLower()) {
+            if ($Progress) { & $Progress ('Already downloaded: ' + $Entry.apkName) }
+        } else {
+            Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $target)) {
+        $url = $BaseAddress.TrimEnd('/') + '/' + [string]$Entry.apkName
+        if ($Progress) { & $Progress ('Downloading ' + $Entry.apkName) }
+        [void](Save-RemoteFile -Url $url -To $target -Progress $Progress -Label ('Downloading ' + $Entry.apkName) -Whole ([int64]$Entry.size))
+    }
+
+    if ($Progress) { & $Progress ('Checking ' + $Entry.apkName) }
+    $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne ([string]$Entry.hash).ToLower()) {
+        Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+        throw ('The download arrived damaged: ' + $Entry.apkName + ' does not match the hash in the index, so nothing was installed.')
+    }
+
+    $answer = Invoke-Engine -Root $Root -Arguments @('-Install', ('"' + $target + '"')) -TimeoutSec 300
+    if (-not $answer.Ok) { throw $answer.Error }
+    $answer.Data.message
+}
+
+function Update-StoreCatalogue {
+    # Fetches F-Droid's index and turns it into the cached catalogue.
+    # The index comes as a jar: a zip holding index-v1.json. It is 18 MB on the wire and the
+    # JSON inside is about 77 MB, so this is a one-off that takes a while, not a search step.
+    param([string]$Root, [string]$IndexUrl = 'https://f-droid.org/repo/index-v1.jar', [string]$IndexFile = '', [scriptblock]$Progress)
+
+    $folder = Get-StoreFolder -Root $Root
+    $jar = Join-Path $folder 'index-v1.jar'
+    $json = Join-Path $folder 'index-v1.json'
+
+    try {
+        $now = [System.Net.ServicePointManager]::SecurityProtocol
+        [System.Net.ServicePointManager]::SecurityProtocol = $now -bor [System.Net.SecurityProtocolType]::Tls12
+    } catch { }
+
+    if ($IndexFile -ne '') {
+        # Used by the tests: read a jar that is already on disk, no network involved.
+        Copy-Item -LiteralPath $IndexFile -Destination $jar -Force
+    } else {
+        if ($Progress) { & $Progress 'Downloading the F-Droid index (about 18 MB, once)' }
+        [void](Save-RemoteFile -Url $IndexUrl -To $jar -Progress $Progress -Label 'Downloading the index')
+    }
+
+    if ($Progress) { & $Progress 'Unpacking the index' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($jar)
+    try {
+        $entry = $zip.Entries | Where-Object { $_.FullName -eq 'index-v1.json' } | Select-Object -First 1
+        if (-not $entry) { throw 'That index archive does not contain index-v1.json.' }
+        if (Test-Path -LiteralPath $json) { Remove-Item -LiteralPath $json -Force }
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $json, $true)
+    } finally {
+        $zip.Dispose()
+    }
+
+    if ($Progress) { & $Progress 'Reading the catalogue. This is the slow part.' }
+    $count = ConvertFrom-StoreIndex -IndexPath $json -CataloguePath (Join-Path $folder 'catalogue.json')
+    Remove-Item -LiteralPath $json -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $jar -Force -ErrorAction SilentlyContinue
+    if ($Progress) { & $Progress ("Catalogue ready: $count apps.") }
+    $count
+}
+
 # ----------------------------------------------------------------- settings ---
 function Get-Settings {
     # The values the Settings view edits, read from engine\config.txt.

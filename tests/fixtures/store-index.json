@@ -1,0 +1,19 @@
+{
+  "repo": { "timestamp": 1797187083672, "version": 30000, "name": "F-Droid", "address": "https://f-droid.org/repo" },
+  "apps": [
+    { "package": "org.example.notes", "name": "Example Notes", "summary": "Plain notes, no account",
+      "license": "GPL-3.0-or-later", "icon": "org.example.notes.1.png" },
+    { "package": "org.example.calc", "name": "Example Calculator", "summary": "A calculator",
+      "license": "Apache-2.0", "icon": "org.example.calc.1.png" },
+    { "package": "org.example.linkonly", "name": "Example Link Only", "summary": "Not built for Android here",
+      "license": "MIT" }
+  ],
+  "packages": {
+    "org.example.notes": [ { "apkName": "org.example.notes_3.apk", "versionName": "1.3", "versionCode": 3,
+        "size": 20480, "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+        "minSdkVersion": 21 } ],
+    "org.example.calc": [ { "apkName": "org.example.calc_7.apk", "versionName": "0.7", "versionCode": 7,
+        "size": 10240, "hash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "minSdkVersion": 19 } ]
+  }
+}

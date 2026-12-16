@@ -52,8 +52,10 @@ try {
     $window = [System.Windows.Markup.XamlReader]::Parse($markup)
 
     $names = @('SideName', 'SideSubtitle', 'SideDot', 'SideEngineState',
-               'NavApps', 'NavSettings', 'NavUpdates', 'NavAbout',
-               'ViewApps', 'ViewSettings', 'ViewUpdates', 'ViewAbout',
+               'NavApps', 'NavStore', 'NavSettings', 'NavUpdates', 'NavAbout',
+               'ViewApps', 'ViewStore', 'ViewSettings', 'ViewUpdates', 'ViewAbout',
+               'TxtStoreSearch', 'BtnStoreSearch', 'BtnStoreImport', 'StoreResults',
+               'BtnStoreInstall', 'TxtStoreStatus',
                'TxtAppCount', 'TxtAppsNote', 'TilePanel', 'BtnAddApk',
                'TxtMemory', 'TxtCores', 'TxtPort', 'BtnSaveSettings', 'TxtSettingsStatus', 'TxtSettingsHint',
                'TxtInstalledVersion', 'TxtOfferedVersion', 'BtnCheckEngine', 'TxtUpdateStatus',
@@ -65,7 +67,7 @@ try {
         if ($null -eq $ui[$name]) { throw "The window is missing the control named $name." }
     }
 
-    $state = @{ Apps = @(); Items = @(); GuestRunning = $false; GuestBooted = $false; Selected = $null }
+    $state = @{ Apps = @(); Items = @(); GuestRunning = $false; GuestBooted = $false; Selected = $null; StoreRows = @() }
 
     $palette = @('#4C7DF0', '#2FA36B', '#E0574A', '#D08A2C', '#7C5CD6', '#2AA5B8', '#C7487E', '#5C7A99')
     $dim = '#8A93A3'
@@ -84,8 +86,9 @@ try {
 
     function Select-Nav {
         param([string]$Which)
-        foreach ($pair in @(@('NavApps', 'ViewApps'), @('NavSettings', 'ViewSettings'),
-                            @('NavUpdates', 'ViewUpdates'), @('NavAbout', 'ViewAbout'))) {
+        foreach ($pair in @(@('NavApps', 'ViewApps'), @('NavStore', 'ViewStore'),
+                            @('NavSettings', 'ViewSettings'), @('NavUpdates', 'ViewUpdates'),
+                            @('NavAbout', 'ViewAbout'))) {
             $isCurrent = ($pair[0] -eq $Which)
             if ($isCurrent) { $ui[$pair[0]].Background = (New-Brush '#232A37') } else { $ui[$pair[0]].Background = (New-Brush '#191D26') }
             if ($isCurrent) { $ui[$pair[0]].Foreground = (New-Brush $bright) } else { $ui[$pair[0]].Foreground = (New-Brush '#C8CFDB') }
@@ -249,11 +252,100 @@ try {
         $ui['BtnStartAndroid'].IsEnabled = $true
     }
 
+    function Show-Store {
+        $catalogue = @(Get-StoreCatalogue -Root $Root)
+        if ($catalogue.Count -eq 0) {
+            $ui['TxtStoreStatus'].Text = 'No catalogue yet. Press Load the catalogue once; it is about 18 MB and takes a minute.'
+            return
+        }
+        $ui['TxtStoreStatus'].Text = "$($catalogue.Count) apps in the catalogue. Type a name and press Search."
+    }
+
+    function Search-Store {
+        $catalogue = @(Get-StoreCatalogue -Root $Root)
+        if ($catalogue.Count -eq 0) {
+            $ui['TxtStoreStatus'].Text = 'No catalogue yet. Press Load the catalogue first.'
+            return
+        }
+        $query = $ui['TxtStoreSearch'].Text
+        if ($query.Trim() -eq '') { $ui['TxtStoreStatus'].Text = 'Type part of an app name first.'; return }
+
+        $found = @(Find-StoreApp -Catalogue $catalogue -Query $query)
+        $rows = New-Object System.Collections.Generic.List[object]
+        foreach ($entry in $found) {
+            $sizeText = '-'
+            if ([int64]$entry.size -gt 0) { $sizeText = Format-Size -Mb ([math]::Round($entry.size / 1MB, 1)) }
+            $rows.Add([pscustomobject]@{
+                StoreName = [string]$entry.name
+                StoreVersion = [string]$entry.versionName
+                StoreSize = $sizeText
+                StoreState = (Get-StoreEntryState -Entry $entry)
+                Package = [string]$entry.package
+                Entry = $entry
+            })
+        }
+        $state.StoreRows = $rows
+        $ui['StoreResults'].ItemsSource = $rows
+        if ($rows.Count -eq 0) { $ui['TxtStoreStatus'].Text = "Nothing matched '$query'." }
+        else { $ui['TxtStoreStatus'].Text = "$($rows.Count) match(es) for '$query'." }
+    }
+
+    function Load-StoreCatalogue {
+        $ui['BtnStoreImport'].IsEnabled = $false
+        $report = {
+            param($line)
+            $ui['TxtStoreStatus'].Text = $line
+            Send-Repaint
+        }
+        try {
+            $count = Update-StoreCatalogue -Root $Root -Progress $report
+            $ui['TxtStoreStatus'].Text = "Catalogue ready: $count apps. Type a name and press Search."
+        } catch {
+            $ui['TxtStoreStatus'].Text = $_.Exception.Message
+            [System.Windows.MessageBox]::Show($_.Exception.Message, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
+        }
+        $ui['BtnStoreImport'].IsEnabled = $true
+    }
+
+    function Install-ChosenStoreApp {
+        $chosen = $ui['StoreResults'].SelectedItem
+        if ($null -eq $chosen) {
+            [System.Windows.MessageBox]::Show('Pick an app from the results first.', [string]$brand['Name'], 'OK', 'Information') | Out-Null
+            return
+        }
+        $entry = $chosen.Entry
+        if ([string]$entry.apkName -eq '') {
+            Start-Process -FilePath ('https://f-droid.org/packages/' + $entry.package + '/')
+            $ui['TxtStoreStatus'].Text = 'That app has no download in the index, so its own page was opened in the browser.'
+            return
+        }
+        if (-not $state.GuestRunning) {
+            $ui['TxtStoreStatus'].Text = 'Android is not running. Press Start Android and wait for it to finish booting, then install.'
+            return
+        }
+        $ui['BtnStoreInstall'].IsEnabled = $false
+        $report = {
+            param($line)
+            $ui['TxtStoreStatus'].Text = $line
+            Send-Repaint
+        }
+        try {
+            $message = Install-StoreApp -Root $Root -Entry $entry -Progress $report
+            $ui['TxtStoreStatus'].Text = [string]$message
+        } catch {
+            $ui['TxtStoreStatus'].Text = $_.Exception.Message
+            [System.Windows.MessageBox]::Show($_.Exception.Message, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
+        }
+        $ui['BtnStoreInstall'].IsEnabled = $true
+        Update-Everything
+    }
+
     function Update-Everything {
         Show-GuestState
         Show-Tiles
         Show-Settings
         Show-Updates
+        Show-Store
         Show-Footer
     }
 
@@ -345,6 +437,14 @@ try {
     }
 
     $ui['NavApps'].Add_Click({ Select-Nav 'NavApps' })
+    $ui['NavStore'].Add_Click({ Select-Nav 'NavStore'; Show-Store })
+    $ui['BtnStoreSearch'].Add_Click({ Search-Store })
+    $ui['BtnStoreImport'].Add_Click({ Load-StoreCatalogue })
+    $ui['BtnStoreInstall'].Add_Click({ Install-ChosenStoreApp })
+    $ui['TxtStoreSearch'].Add_KeyDown({
+        param($sender, $eventArgs)
+        if ($eventArgs.Key -eq 'Return') { Search-Store }
+    })
     $ui['NavSettings'].Add_Click({ Select-Nav 'NavSettings'; Show-Settings })
     $ui['NavUpdates'].Add_Click({ Select-Nav 'NavUpdates'; Show-Updates })
     $ui['NavAbout'].Add_Click({ Select-Nav 'NavAbout'; Show-About })

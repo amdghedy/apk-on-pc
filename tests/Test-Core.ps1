@@ -222,6 +222,75 @@ if ($PartsDir -ne '') {
     Write-Host '  (skipped: no -PartsDir given)'
 }
 
+Write-Host 'the store'
+$fixture = Join-Path (Join-Path $ProductRoot 'tests') 'fixtures\store-index.json'
+$pS = New-FakeProduct -Dir (Join-Path $tmp 'store')
+$cataloguePath = Join-Path (Join-Path $pS 'store') 'catalogue.json'
+New-Item -ItemType Directory -Path (Join-Path $pS 'store') -Force | Out-Null
+$count = ConvertFrom-StoreIndex -IndexPath $fixture -CataloguePath $cataloguePath
+Check 'the index fixture gives three entries' ($count -eq 3) ('got: ' + $count)
+$catalogue = @(Get-StoreCatalogue -Root $pS)
+Check 'the catalogue reads back' ($catalogue.Count -eq 3) ('got: ' + $catalogue.Count)
+$notes = Get-StoreEntry -Catalogue $catalogue -Package 'org.example.notes'
+Check 'the newest version is chosen' ($notes.versionName -eq '1.3') ('got: ' + $notes.versionName)
+Check 'the hash comes from the index' ($notes.hash.StartsWith('1111'))
+$hits = @(Find-StoreApp -Catalogue $catalogue -Query 'exam')
+Check 'a search matches by name' ($hits.Count -eq 3) ('got: ' + $hits.Count)
+$one = @(Find-StoreApp -Catalogue $catalogue -Query 'calculator')
+Check 'a search narrows to one' ($one.Count -eq 1) ('got: ' + $one.Count)
+Check 'the best match is first' ($one[0].package -eq 'org.example.calc')
+Check 'a search with no match is empty' (@(Find-StoreApp -Catalogue $catalogue -Query 'zzzz').Count -eq 0)
+$linkOnly = Get-StoreEntry -Catalogue $catalogue -Package 'org.example.linkonly'
+Check 'an entry with no apk is a link only' ((Get-StoreEntryState -Entry $linkOnly) -eq 'opens the vendor page') ('got: ' + (Get-StoreEntryState -Entry $linkOnly))
+$err = ''
+try { [void](Install-StoreApp -Root $pS -Entry $linkOnly) } catch { $err = $_.Exception.Message }
+Check 'installing a link-only entry refuses with a sentence' ($err -like '*no download*') ('got: ' + $err)
+
+# A real download whose hash does not match must be refused and removed. The fixture server
+# serves the engine archives, so one of those stands in for an APK.
+if ($PartServerUrl -ne '') {
+    $pS2 = New-FakeProduct -Dir (Join-Path $tmp 'store-bad')
+    $wrong = [pscustomobject]@{ package = 'org.example.notes'; name = 'Example Notes'
+        apkName = 'droiddock-engine-1of3.zip'; size = 11913236
+        hash = '0000000000000000000000000000000000000000000000000000000000000000' }
+    $err = ''
+    try { [void](Install-StoreApp -Root $pS2 -Entry $wrong -BaseAddress $PartServerUrl) } catch { $err = $_.Exception.Message }
+    Check 'a download whose hash is wrong is refused' ($err -like '*damaged*') ('got: ' + $err)
+    $cacheFile = Join-Path (Join-Path (Join-Path $pS2 'store') 'cache') 'droiddock-engine-1of3.zip'
+    Check 'the file with the wrong hash is deleted' (-not (Test-Path -LiteralPath $cacheFile))
+
+    # A cached file whose hash matches is not downloaded again, and the install step then
+    # reports honestly that it cannot reach a guest.
+    $pS3 = New-FakeProduct -Dir (Join-Path $tmp 'store-cached')
+    $cache3 = Join-Path (Join-Path $pS3 'store') 'cache'
+    New-Item -ItemType Directory -Path $cache3 -Force | Out-Null
+    $good = [pscustomobject]@{ package = 'org.example.notes'; name = 'Example Notes'
+        apkName = 'droiddock-engine-1of3.zip'; size = 11913236
+        hash = '6ce3114c94880f049394de0e8e41ed9a4c123332dd7045bce57494ed985e394d' }
+    Copy-Item -LiteralPath (Join-Path $PartsDir 'droiddock-engine-1of3.zip') -Destination (Join-Path $cache3 'droiddock-engine-1of3.zip') -Force
+    $msgs = New-Object System.Collections.ArrayList
+    $err = ''
+    try {
+        [void](Install-StoreApp -Root $pS3 -Entry $good -BaseAddress $PartServerUrl -Progress { param($m) [void]$msgs.Add([string]$m) })
+    } catch { $err = $_.Exception.Message }
+    Check 'a cached file with the right hash is not downloaded again' (-not (($msgs -join ' ') -match 'Downloading'))
+    Check 'installing without a reachable guest says so' ($err -match 'adb|not running') ('got: ' + $err)
+} else {
+    Write-Host '  (store download checks skipped: no -PartServerUrl)'
+}
+
+Write-Host 'loading the catalogue from an index archive'
+$pS4 = New-FakeProduct -Dir (Join-Path $tmp 'store-jar')
+New-Item -ItemType Directory -Path (Join-Path $pS4 'store') -Force | Out-Null
+$jarPath = Join-Path $tmp 'index-v1.jar'
+$inner = Join-Path $tmp 'index-v1.json'
+Copy-Item -LiteralPath $fixture -Destination $inner -Force
+Compress-Archive -LiteralPath $inner -DestinationPath $jarPath -Force
+$loaded = Update-StoreCatalogue -Root $pS4 -IndexFile $jarPath
+Check 'the archive is unpacked and read' ($loaded -eq 3) ('got: ' + $loaded)
+Check 'the catalogue file is written' (Test-Path -LiteralPath (Join-Path (Join-Path $pS4 'store') 'catalogue.json'))
+Check 'the catalogue searches after loading' (@(Find-StoreApp -Catalogue @(Get-StoreCatalogue -Root $pS4) -Query 'notes').Count -eq 1)
+
 Write-Host 'Windows PowerShell 5.1 compatibility (heuristic)'
 $bad = @()
 foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $ProductRoot 'app') -Filter *.ps1 -File) +
