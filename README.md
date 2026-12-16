@@ -35,6 +35,8 @@ There are two programs in this repository, and they share the same engine folder
 - Opens a chosen app inside the running Android guest, or in a window of its own beside the app.
 - Says, in the window, what is missing and what to do about it. It never fails into a console
   that flashes and disappears.
+- Saves the guest's state when you stop it, so the next Start resumes in seconds instead of
+  minutes. The state is written to `engine\state.bin` and is only kept once it is on the disk.
 - Stops the guest again.
 
 ## Two ways to see an app
@@ -79,16 +81,34 @@ line rather than failing quietly.
   sentence, and it says what to do next.
 - A guest that runs for ten minutes without ever answering adb is called "not answering" rather
   than left looking like it is still starting.
+- A guest that resets is counted from QEMU's own reset event, and two resets without Android coming
+  up is called a failure rather than a slow boot, with the memory figure in the sentence.
+- Everything the window does is written to `RunAPKPC-trace.log` beside the exe: every click, every
+  key, every page change, and every frame with a count of what was drawn, before and after. A
+  window that stops painting and a window that stops listening look identical in a screenshot, and
+  that file is what tells them apart. If the window is ever blank, or the guest window is, the
+  trace is the first thing to send back: it says whether the app painted and whether it heard the
+  click. While this was built, one run showed the app painting frames normally in the trace while
+  nothing appeared on the display at all, which is how we know the trace is the right instrument
+  for exactly that question.
 
 ## What is unproven
 
 Stated here rather than discovered later:
 
-- **The window has never been opened.** There is no Windows machine where this is built, so the
-  window is a build-time fact only. A failure to start writes `droiddock-error.log` beside the
-  exe and shows the same text in a message box.
-- **The boot path has never started a real guest.** Its order, its refusals and every sentence it
-  can print are tested against a scripted machine, not an emulator.
+- **The window has never been opened on Windows.** It has been opened under Wine on Linux, where
+  every page drew, the design was checked screen by screen, and the trace log above was written.
+  Wine is not Windows: a failure to start there writes `RunAPKPC-error.log` beside the exe and
+  shows the same text in a message box, and that has only been seen under Wine.
+- **The guest has never reached a usable Android.** Under Wine on a machine with about a gigabyte
+  and no hardware acceleration, the guest reached its kernel, initialised SELinux, detected
+  Android-x86, found the image and printed its own banner, and then ran out of memory. No Android
+  interface has ever appeared.
+- **Saving and resuming has never been driven by the app itself.** The QEMU half is proven: a
+  stopped guest wrote 6,210,992 bytes over a socket, and a freshly started QEMU took those bytes
+  back, reported the migration completed and came up paused. The app's own Stop and Start driving
+  that is covered by tests against a scripted machine, not by a run. Whether a resumed guest comes
+  back to a usable Android is a question only a real machine can answer.
 - **The per-app window has never been opened.** The pipeline from `adb forward` to a decoded
   picture is built and tested against a scripted link and a fake decoder, and the Media
   Foundation decoder compiles for Windows, but no frame has ever been decoded on a real machine.
