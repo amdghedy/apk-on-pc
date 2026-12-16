@@ -260,7 +260,10 @@ impl QemuEngine {
             ("-smp", config.cores.to_string()),
             ("-m", config.memory_mb.to_string()),
             ("-accel", "tcg,thread=multi".to_string()),
-            ("-device", "e1000,netdev=n0".to_string()),
+            // No option ROM on the network card. The guest boots from the image, so nothing wants
+            // to boot from the network, and asking for one made QEMU look for a file the trimmed
+            // engine no longer ships: "failed to find romfile efi-e1000.rom".
+            ("-device", "e1000,netdev=n0,romfile=".to_string()),
             (
                 "-netdev",
                 format!(
@@ -281,13 +284,29 @@ impl QemuEngine {
         .collect()
     }
 
-    fn serial_tail(&self) -> String {
-        let Some(text) = self.system.read_text(&self.serial_path()) else {
-            return String::new();
-        };
-        let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
-        let start = lines.len().saturating_sub(5);
-        lines[start..].join(" / ")
+    fn out_path(&self) -> PathBuf {
+        self.paths.home().join("qemu-out.log")
+    }
+
+    fn err_path(&self) -> PathBuf {
+        self.paths.home().join("qemu-err.log")
+    }
+
+    /// What the guest said before it stopped, from wherever it said it: its serial port, and the
+    /// two files QEMU's own output goes to. A refusal is written to standard error, so reading
+    /// only the serial log made a refusal look like silence.
+    fn startup_words(&self) -> String {
+        let mut said: Vec<String> = Vec::new();
+        for path in [self.serial_path(), self.err_path(), self.out_path()] {
+            let Some(text) = self.system.read_text(&path) else { continue };
+            let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+            if lines.is_empty() {
+                continue;
+            }
+            let start = lines.len().saturating_sub(5);
+            said.push(lines[start..].join(" / "));
+        }
+        said.join(" | ")
     }
 
     /// Everything that has to be true before Android can start, in sentences.
@@ -308,14 +327,29 @@ impl QemuEngine {
             ));
         }
 
-        if self.system.exists(&self.firmware()) {
-            items.push(Self::item("qemushare", "QEMU firmware files", ItemState::Ok, "found in qemu\\share", ""));
+        // Every file the argument list asks QEMU to read out of its share folder. A missing one is
+        // caught here, by name, instead of QEMU dying four seconds later with a sentence that had
+        // nowhere to go.
+        let needed = ["bios-256k.bin", "vgabios-stdvga.bin", "keymaps/en-us"];
+        let missing: Vec<&str> = needed
+            .iter()
+            .copied()
+            .filter(|name| !self.system.exists(&self.share().join(name)))
+            .collect();
+        if missing.is_empty() {
+            items.push(Self::item(
+                "qemushare",
+                "QEMU firmware files",
+                ItemState::Ok,
+                "the firmware, the display ROM and the keyboard map are in qemu\\share",
+                "",
+            ));
         } else {
             items.push(Self::item(
                 "qemushare",
                 "QEMU firmware files",
                 ItemState::Missing,
-                &format!("not found at {}", self.firmware().display()),
+                &format!("missing from qemu\\share: {}", missing.join(", ")),
                 "The qemu folder is incomplete. Copy the whole portable folder, including its share folder.",
             ));
         }
@@ -532,7 +566,7 @@ impl Engine for QemuEngine {
         let args = self.guest_args(&iso);
         let pid = self
             .system
-            .spawn(&self.emulator(), &args, self.paths.home())
+            .spawn(&self.emulator(), &args, self.paths.home(), &self.out_path(), &self.err_path())
             .map_err(|why| EngineError::refused(format!("Windows would not start QEMU: {why}")))?;
         self.system
             .write_text(&self.pid_path(), &format!("{pid}\n"))
@@ -544,12 +578,12 @@ impl Engine for QemuEngine {
 
         self.system.sleep_ms(STARTUP_GRACE_MS);
         if !self.system.is_alive(pid) {
-            let tail = self.serial_tail();
+            let tail = self.startup_words();
             self.system.remove(&self.pid_path());
             let said = if tail.is_empty() {
-                "QEMU stopped straight away and said nothing.".to_string()
+                "QEMU stopped straight away and said nothing. Its output files are in the engine folder.".to_string()
             } else {
-                format!("QEMU stopped straight away. Last lines from the guest: {tail}")
+                format!("QEMU stopped straight away. What it said: {tail}")
             };
             return Err(EngineError::refused(said));
         }

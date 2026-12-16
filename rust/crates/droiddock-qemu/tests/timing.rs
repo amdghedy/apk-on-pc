@@ -16,6 +16,8 @@ fn ready_machine() -> FakeSystem {
     FakeSystem::new()
         .with_empty_file("/dd/qemu/qemu-system-x86_64.exe")
         .with_empty_file("/dd/qemu/share/bios-256k.bin")
+        .with_empty_file("/dd/qemu/share/vgabios-stdvga.bin")
+        .with_empty_file("/dd/qemu/share/keymaps/en-us")
         .with_empty_file("/dd/bliss.iso")
         .with_empty_file("/dd/platform-tools/adb.exe")
         .with_file("/dd/engine/config.txt", "iso=bliss.iso\nmemory=3072\ncores=4\nport=5555\n")

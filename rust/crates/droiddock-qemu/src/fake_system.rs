@@ -10,6 +10,9 @@ pub struct Spawned {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// Where the program's own output was sent.
+    pub out: PathBuf,
+    pub err: PathBuf,
 }
 
 #[derive(Default)]
@@ -172,11 +175,20 @@ impl System for FakeSystem {
         Ok(())
     }
 
-    fn spawn(&self, program: &Path, args: &[String], cwd: &Path) -> Result<u32, String> {
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        out: &Path,
+        err: &Path,
+    ) -> Result<u32, String> {
         self.spawns.borrow_mut().push(Spawned {
             program: program.to_path_buf(),
             args: args.to_vec(),
             cwd: cwd.to_path_buf(),
+            out: out.to_path_buf(),
+            err: err.to_path_buf(),
         });
         for (path, text) in self.on_spawn.borrow().iter() {
             self.files.borrow_mut().insert(path.clone(), text.clone());
@@ -251,8 +263,15 @@ impl System for std::rc::Rc<FakeSystem> {
     fn kill(&self, pid: u32) -> Result<(), String> {
         (**self).kill(pid)
     }
-    fn spawn(&self, program: &Path, args: &[String], cwd: &Path) -> Result<u32, String> {
-        (**self).spawn(program, args, cwd)
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        out: &Path,
+        err: &Path,
+    ) -> Result<u32, String> {
+        (**self).spawn(program, args, cwd, out, err)
     }
     fn run(&self, program: &Path, args: &[String]) -> Result<(i32, String), String> {
         (**self).run(program, args)

@@ -23,6 +23,8 @@ fn ready_machine() -> FakeSystem {
     FakeSystem::new()
         .with_empty_file("/dd/qemu/qemu-system-x86_64.exe")
         .with_empty_file("/dd/qemu/share/bios-256k.bin")
+        .with_empty_file("/dd/qemu/share/vgabios-stdvga.bin")
+        .with_empty_file("/dd/qemu/share/keymaps/en-us")
         .with_empty_file("/dd/bliss.iso")
         .with_empty_file("/dd/platform-tools/adb.exe")
         .with_file("/dd/engine/config.txt", "iso=bliss.iso\nmemory=3072\ncores=4\nport=5555\n")
@@ -85,7 +87,9 @@ fn the_argument_list_is_the_one_the_engine_script_used() {
         "-smp 4",
         "-m 3072",
         "-accel tcg,thread=multi",
-        "-device e1000,netdev=n0",
+        // No option ROM: the guest boots from the image, and the trimmed engine does not ship
+        // the EFI network ROM that an e1000 with a default ROM asks for.
+        "-device e1000,netdev=n0,romfile=",
         "-netdev user,id=n0,hostfwd=tcp:127.0.0.1:5555-:5555",
         "-display sdl",
         "-audiodev none",
@@ -99,6 +103,9 @@ fn the_argument_list_is_the_one_the_engine_script_used() {
     }
     assert_eq!(spawned.program, PathBuf::from("/dd/qemu/qemu-system-x86_64.exe"));
     assert_eq!(spawned.cwd, PathBuf::from(ENGINE_DIR));
+    // QEMU's own words go to files, so a guest that dies at once can say why.
+    assert_eq!(spawned.err, PathBuf::from("/dd/engine/qemu-err.log"));
+    assert_eq!(spawned.out, PathBuf::from("/dd/engine/qemu-out.log"));
 }
 
 #[test]
@@ -295,6 +302,8 @@ fn an_image_in_the_images_folder_is_found() {
         FakeSystem::new()
             .with_empty_file("/dd/qemu/qemu-system-x86_64.exe")
             .with_empty_file("/dd/qemu/share/bios-256k.bin")
+            .with_empty_file("/dd/qemu/share/vgabios-stdvga.bin")
+            .with_empty_file("/dd/qemu/share/keymaps/en-us")
             .with_empty_file("/dd/images/bliss.iso"),
     );
     let engine = engine_with(&machine);
@@ -304,4 +313,38 @@ fn an_image_in_the_images_folder_is_found() {
     assert!(image.detail.contains("bliss.iso"), "{}", image.detail);
     let booted = engine.boot().expect("it should boot with the image from the images folder");
     assert!(booted.detail.as_str().contains("Android is starting"), "{}", booted.detail.as_str());
+}
+
+#[test]
+fn a_missing_rom_the_command_line_needs_is_refused_by_name_not_by_qemu() {
+    // What happened on the sandbox: the engine had been trimmed and no longer shipped the EFI
+    // network ROM, QEMU refused at once, and its refusal went to standard error, which nothing
+    // was reading.
+    let machine = Rc::new(
+        FakeSystem::new()
+            .with_empty_file("/dd/qemu/qemu-system-x86_64.exe")
+            .with_empty_file("/dd/qemu/share/bios-256k.bin")
+            .with_empty_file("/dd/bliss.iso"),
+    );
+    let engine = engine_with(&machine);
+    let error = engine.boot().unwrap_err().sentence();
+    assert!(error.contains("missing from qemu"), "{error}");
+    assert!(error.contains("vgabios-stdvga.bin"), "{error}");
+    assert!(error.contains("keymaps/en-us"), "{error}");
+    assert_eq!(machine.spawn_count(), 0, "nothing may be started with a file missing");
+}
+
+#[test]
+fn what_qemu_wrote_to_its_own_output_is_quoted_when_it_dies_at_once() {
+    // QEMU says why on standard error, not on the serial port.
+    let machine = Rc::new(
+        ready_machine()
+            .writes_on_spawn("/dd/engine/qemu-err.log", "failed to find romfile efi-e1000.rom\n")
+            .answer_spawn(Ok(778))
+            .dies_on_spawn(),
+    );
+    let engine = engine_with(&machine);
+    let error = engine.boot().unwrap_err().sentence();
+    assert!(error.contains("stopped straight away"), "{error}");
+    assert!(error.contains("efi-e1000.rom"), "{error}");
 }

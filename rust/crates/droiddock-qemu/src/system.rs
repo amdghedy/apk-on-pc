@@ -22,8 +22,20 @@ pub trait System {
     /// Stop it, hard. The guest has no reason to cooperate on the way out.
     fn kill(&self, pid: u32) -> Result<(), String>;
 
-    /// Start a program detached and hand back its process id.
-    fn spawn(&self, program: &Path, args: &[String], cwd: &Path) -> Result<u32, String>;
+    /// Start a program detached, with its own output going to two files, and hand back its
+    /// process id.
+    ///
+    /// The redirection is not a nicety. QEMU writes the reason it will not start to its standard
+    /// error, not to the serial port, so a startup failure that only read the serial log looked
+    /// like a guest that died without saying anything, when it had said exactly what was wrong.
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        out: &Path,
+        err: &Path,
+    ) -> Result<u32, String>;
 
     /// Run a program to completion. Returns the exit code and everything it printed.
     fn run(&self, program: &Path, args: &[String]) -> Result<(i32, String), String>;
@@ -144,11 +156,25 @@ impl System for RealSystem {
         }
     }
 
-    fn spawn(&self, program: &Path, args: &[String], cwd: &Path) -> Result<u32, String> {
+    fn spawn(
+        &self,
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        out: &Path,
+        err: &Path,
+    ) -> Result<u32, String> {
         let working = working_directory(program, cwd);
+        let out_file =
+            std::fs::File::create(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let err_file =
+            std::fs::File::create(err).map_err(|e| format!("{}: {e}", err.display()))?;
         let child = std::process::Command::new(program)
             .args(args)
             .current_dir(&working)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(out_file))
+            .stderr(std::process::Stdio::from(err_file))
             .spawn()
             .map_err(|e| format!("{}: {e}", program.display()))?;
         Ok(child.id())
