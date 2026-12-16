@@ -1,36 +1,41 @@
 //! The dark palette from the drawing, put onto stock Win32 controls.
 //!
-//! Stock controls paint themselves in the system colours, so this is done the way Win32 expects:
-//! the window procedure is wrapped, and the messages that decide colour are answered there.
-//! `WM_CTLCOLORSTATIC` sets the text colour for every label and lets the label's own background
-//! brush come back from the library, `WM_CTLCOLOREDIT` paints the text boxes dark, `WM_ERASEBKGND`
-//! paints the page, the sidebar and the footer strip, and `WM_DRAWITEM` draws the buttons, which
-//! are created owner-drawn. Nothing here changes a control's behaviour: the same clicks arrive and
-//! every control keeps its own font.
+//! Stock controls insist on the system colours, and a label taller than its text leaves a white
+//! strip behind. So this does it the way Win32 allows without replacing any control: the window
+//! procedure is wrapped for the page, the text colour and the list rows, and each child is given a
+//! small procedure of its own that paints its background in the palette's colour and then lets the
+//! control draw itself exactly as before. Buttons are painted here so they can be rounded and take
+//! the accent. Behaviour does not change: the same clicks arrive, the same keys are typed, and every
+//! control keeps its own font.
 
 use native_windows_gui as nwg;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 /// The page.
-pub const PAPER: [u8; 3] = [24, 29, 38];
+pub const PAPER: [u8; 3] = [20, 24, 33];
 /// The sidebar and the footer strip, a shade darker than the page.
-pub const PANEL: [u8; 3] = [18, 22, 29];
-/// Buttons and text boxes.
-pub const SURFACE: [u8; 3] = [38, 46, 60];
+pub const PANEL: [u8; 3] = [15, 19, 26];
+/// Buttons and fields.
+pub const SURFACE: [u8; 3] = [34, 41, 54];
 /// A button being pressed.
-pub const PRESSED: [u8; 3] = [52, 62, 80];
+pub const PRESSED: [u8; 3] = [48, 58, 76];
 /// The page that is showing, in the sidebar.
-pub const ACTIVE: [u8; 3] = [45, 58, 78];
-/// Borders.
-pub const EDGE: [u8; 3] = [62, 74, 94];
+pub const ACTIVE: [u8; 3] = [31, 40, 56];
+/// Borders and dividers.
+pub const EDGE: [u8; 3] = [48, 58, 74];
 /// Text.
-pub const INK: [u8; 3] = [231, 234, 240];
+pub const INK: [u8; 3] = [235, 238, 245];
 /// Text that is there but not the point.
-pub const MUTED: [u8; 3] = [150, 160, 178];
+pub const MUTED: [u8; 3] = [143, 154, 175];
+/// The one accent, for the current page and the primary action.
+pub const ACCENT: [u8; 3] = [96, 140, 255];
+/// Text on the accent.
+pub const ON_ACCENT: [u8; 3] = [12, 16, 24];
 
-/// The colour a label sits on, chosen from where it is: the sidebar and the footer strip are the
-/// darker panel, everything else is the page. This is what removes the white boxes: a label paints
-/// its own rectangle, so that rectangle has to be the colour behind it.
+/// The colour a control sits on, from where it is: the sidebar and the footer strip are the darker
+/// panel, everything else is the page.
 pub fn behind(x: i32, y: i32) -> [u8; 3] {
     if x < droiddock_layout::SIDEBAR.w || y >= droiddock_layout::FOOTER_STRIP.y {
         PANEL
@@ -42,6 +47,7 @@ pub fn behind(x: i32, y: i32) -> [u8; 3] {
 type Hwnd = *mut core::ffi::c_void;
 type Hdc = *mut core::ffi::c_void;
 type Hbrush = *mut core::ffi::c_void;
+type Hpen = *mut core::ffi::c_void;
 type Hfont = *mut core::ffi::c_void;
 type Lresult = isize;
 type WndProc = extern "system" fn(Hwnd, u32, usize, isize) -> Lresult;
@@ -55,7 +61,13 @@ struct Rect {
     bottom: i32,
 }
 
-/// The head of every notification: which control, and which notification.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
 #[repr(C)]
 struct NotifyHead {
     hwnd_from: Hwnd,
@@ -63,7 +75,6 @@ struct NotifyHead {
     code: u32,
 }
 
-/// What a list view sends before it paints, and before each row.
 #[repr(C)]
 struct ListDraw {
     head: NotifyHead,
@@ -84,38 +95,26 @@ struct ListDraw {
     align: u32,
 }
 
-#[repr(C)]
-struct DrawItem {
-    ctl_type: u32,
-    ctl_id: u32,
-    item_id: u32,
-    item_action: u32,
-    item_state: u32,
-    hwnd_item: Hwnd,
-    hdc: Hdc,
-    rc_item: Rect,
-    item_data: usize,
-}
-
+const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
-const WM_DRAWITEM: u32 = 0x002B;
+const WM_NCPAINT: u32 = 0x0085;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const WM_GETFONT: u32 = 0x0031;
 const WM_NOTIFY: u32 = 0x004E;
+const BM_GETSTATE: u32 = 0x00F2;
 const NM_CUSTOMDRAW: u32 = 0xFFFF_FFF4;
 const CDDS_PREPAINT: u32 = 0x0000_0001;
 const CDDS_ITEMPREPAINT: u32 = 0x0001_0001;
 const CDRF_DODEFAULT: isize = 0;
 const CDRF_NEWFONT: isize = 0x0000_0002;
 const CDRF_NOTIFYITEMDRAW: isize = 0x0000_0020;
+const BST_PUSHED: isize = 0x0004;
 const GWLP_WNDPROC: i32 = -4;
 const DT_CENTER: u32 = 0x0001;
 const DT_VCENTER: u32 = 0x0004;
 const DT_SINGLELINE: u32 = 0x0020;
 const DT_END_ELLIPSIS: u32 = 0x8000;
-const ODS_SELECTED: u32 = 0x0001;
-const ODS_DISABLED: u32 = 0x0004;
 const TRANSPARENT: i32 = 1;
 const DEFAULT_GUI_FONT: i32 = 17;
 
@@ -123,25 +122,37 @@ const DEFAULT_GUI_FONT: i32 = 17;
 extern "system" {
     fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
     fn CallWindowProcW(previous: WndProc, hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult;
+    fn DefWindowProcW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult;
     fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn ScreenToClient(hwnd: Hwnd, point: *mut Point) -> i32;
     fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
     fn GetWindowTextW(hwnd: Hwnd, buffer: *mut u16, max: i32) -> i32;
+    fn GetClassNameW(hwnd: Hwnd, buffer: *mut u16, max: i32) -> i32;
     fn SendMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult;
     fn DrawTextW(dc: Hdc, text: *const u16, len: i32, rect: *mut Rect, flags: u32) -> i32;
     fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
-    fn GetClassNameW(hwnd: Hwnd, buffer: *mut u16, max: i32) -> i32;
-    fn DefWindowProcW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult;
+    fn GetDC(hwnd: Hwnd) -> Hdc;
+    fn ReleaseDC(hwnd: Hwnd, dc: Hdc) -> i32;
+    fn EnumChildWindows(
+        parent: Hwnd,
+        callback: Option<extern "system" fn(Hwnd, isize) -> i32>,
+        data: isize,
+    ) -> i32;
 }
 
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateSolidBrush(color: u32) -> Hbrush;
+    fn CreatePen(style: i32, width: i32, color: u32) -> Hpen;
     fn SetTextColor(dc: Hdc, color: u32) -> u32;
     fn SetBkColor(dc: Hdc, color: u32) -> u32;
     fn SetBkMode(dc: Hdc, mode: i32) -> i32;
     fn FillRect(dc: Hdc, rect: *const Rect, brush: Hbrush) -> i32;
+    fn RoundRect(dc: Hdc, left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32) -> i32;
     fn SelectObject(dc: Hdc, object: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
     fn GetStockObject(index: i32) -> *mut core::ffi::c_void;
+    fn DeleteObject(object: *mut core::ffi::c_void) -> i32;
 }
 
 fn colour(rgb: [u8; 3]) -> u32 {
@@ -150,130 +161,321 @@ fn colour(rgb: [u8; 3]) -> u32 {
 
 /// One brush per colour, made once and kept for the life of the window.
 fn brush(rgb: [u8; 3]) -> Hbrush {
-    static PAPER_BRUSH: AtomicUsize = AtomicUsize::new(0);
-    static PANEL_BRUSH: AtomicUsize = AtomicUsize::new(0);
-    static SURFACE_BRUSH: AtomicUsize = AtomicUsize::new(0);
-    static PRESSED_BRUSH: AtomicUsize = AtomicUsize::new(0);
-    static ACTIVE_BRUSH: AtomicUsize = AtomicUsize::new(0);
-    static EDGE_BRUSH: AtomicUsize = AtomicUsize::new(0);
+    static SLOTS: Mutex<Option<HashMap<u32, usize>>> = Mutex::new(None);
+    let key = colour(rgb);
+    if let Ok(mut held) = SLOTS.lock() {
+        let map = held.get_or_insert_with(HashMap::new);
+        if let Some(found) = map.get(&key) {
+            return *found as Hbrush;
+        }
+        let made = unsafe { CreateSolidBrush(key) };
+        map.insert(key, made as usize);
+        return made;
+    }
+    unsafe { CreateSolidBrush(key) }
+}
 
-    let slot = if rgb == PAPER {
-        &PAPER_BRUSH
-    } else if rgb == PANEL {
-        &PANEL_BRUSH
-    } else if rgb == SURFACE {
-        &SURFACE_BRUSH
-    } else if rgb == PRESSED {
-        &PRESSED_BRUSH
-    } else if rgb == ACTIVE {
-        &ACTIVE_BRUSH
+/// A corner radius that suits the control's height: half the height, capped, so a tall button is
+/// a rounded rectangle rather than a lozenge.
+fn radius(height: i32) -> i32 {
+    (height / 4).clamp(6, 12)
+}
+
+/// What a control is for, which decides its colour: ordinary text, quiet text, or the one primary
+/// action on the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Ink,
+    Muted,
+    Primary,
+}
+
+static ROLES: Mutex<Option<HashMap<usize, Role>>> = Mutex::new(None);
+
+/// Say what a control is for. Anything not registered is ordinary text.
+pub fn set_role(handle: &nwg::ControlHandle, role: Role) {
+    let Some(raw) = handle.hwnd() else { return };
+    if let Ok(mut held) = ROLES.lock() {
+        held.get_or_insert_with(HashMap::new).insert(raw as usize, role);
+    }
+}
+
+fn role_of(hwnd: usize) -> Role {
+    ROLES
+        .lock()
+        .ok()
+        .and_then(|held| held.as_ref().and_then(|map| map.get(&hwnd).copied()))
+        .unwrap_or(Role::Ink)
+}
+
+static TOP: AtomicUsize = AtomicUsize::new(0);
+static TOP_PREVIOUS: AtomicIsize = AtomicIsize::new(0);
+static CHILDREN: Mutex<Option<HashMap<usize, isize>>> = Mutex::new(None);
+
+fn remember(child: Hwnd, previous: isize) {
+    if let Ok(mut held) = CHILDREN.lock() {
+        held.get_or_insert_with(HashMap::new).insert(child as usize, previous);
+    }
+}
+
+fn previous_of(child: Hwnd) -> WndProc {
+    let held = CHILDREN
+        .lock()
+        .ok()
+        .and_then(|map| map.as_ref().and_then(|map| map.get(&(child as usize)).copied()))
+        .unwrap_or(0);
+    if held == 0 {
+        unsafe { core::mem::transmute(DefWindowProcW as *const ()) }
     } else {
-        &EDGE_BRUSH
-    };
-    let held = slot.load(Ordering::Relaxed);
-    if held != 0 {
-        return held as Hbrush;
+        unsafe { core::mem::transmute(held) }
     }
-    let made = unsafe { CreateSolidBrush(colour(rgb)) };
-    slot.store(made as usize, Ordering::Relaxed);
-    made
 }
-
-/// Is this child an edit control rather than a label?
-unsafe fn is_edit(child: Hwnd) -> bool {
-    let mut name = [0u16; 16];
-    let read = GetClassNameW(child, name.as_mut_ptr(), name.len() as i32);
-    if read <= 0 {
-        return false;
-    }
-    let class = String::from_utf16_lossy(&name[..read as usize]);
-    class.eq_ignore_ascii_case("Edit")
-}
-
-static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
 
 /// Put the palette on a window and everything inside it. Call once, after the controls exist.
 pub fn apply(window: &nwg::Window) {
     let Some(raw) = window.handle.hwnd() else { return };
     let hwnd = raw as Hwnd;
-    let entry = paint as *const ();
+    TOP.store(hwnd as usize, Ordering::Relaxed);
+    let entry = top_paint as *const ();
     let previous = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, entry as usize as isize) };
-    PREVIOUS.store(previous, Ordering::Relaxed);
-    let mut client = Rect::default();
+    TOP_PREVIOUS.store(previous, Ordering::Relaxed);
     unsafe {
+        EnumChildWindows(hwnd, Some(visit), 0);
+        let mut client = Rect::default();
         GetClientRect(hwnd, &mut client);
         InvalidateRect(hwnd, &client, 1);
     }
 }
 
-/// One button, drawn here instead of by Windows.
-fn draw_button(item: &DrawItem) {
-    let pressed = item.item_state & ODS_SELECTED != 0;
-    let disabled = item.item_state & ODS_DISABLED != 0;
-
-    let mut text = String::new();
-    unsafe {
-        let length = GetWindowTextLengthW(item.hwnd_item);
-        if length > 0 {
-            let mut buffer = vec![0u16; length as usize + 1];
-            let read = GetWindowTextW(item.hwnd_item, buffer.as_mut_ptr(), length + 1);
-            if read > 0 {
-                text = String::from_utf16_lossy(&buffer[..read as usize]);
-            }
-        }
+fn class_of(hwnd: Hwnd) -> String {
+    let mut name = [0u16; 32];
+    let read = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+    if read <= 0 {
+        return String::new();
     }
-    // The page that is showing is marked with "> " by the window; it is the only button drawn as
-    // chosen.
-    let active = text.starts_with("> ");
+    String::from_utf16_lossy(&name[..read as usize]).to_ascii_lowercase()
+}
 
-    let body = if pressed {
-        PRESSED
+extern "system" fn visit(child: Hwnd, _data: isize) -> i32 {
+    let class = class_of(child);
+    let entry: *const () = match class.as_str() {
+        "static" => static_paint as *const (),
+        "button" => button_paint as *const (),
+        "syslistview32" => list_paint as *const (),
+        "edit" => edit_paint as *const (),
+        _ => return 1,
+    };
+    let previous = unsafe { SetWindowLongPtrW(child, GWLP_WNDPROC, entry as usize as isize) };
+    remember(child, previous);
+    1
+}
+
+fn fill_client(hwnd: Hwnd, rgb: [u8; 3]) {
+    unsafe {
+        let dc = GetDC(hwnd);
+        if dc.is_null() {
+            return;
+        }
+        let mut client = Rect::default();
+        GetClientRect(hwnd, &mut client);
+        FillRect(dc, &client, brush(rgb));
+        ReleaseDC(hwnd, dc);
+    }
+}
+
+/// The colour behind a child, worked out from where it sits in the window.
+fn behind_child(child: Hwnd) -> [u8; 3] {
+    let top = TOP.load(Ordering::Relaxed) as Hwnd;
+    let mut rect = Rect::default();
+    unsafe {
+        if top.is_null() || GetWindowRect(child, &mut rect) == 0 {
+            return PAPER;
+        }
+        let mut corner = Point { x: rect.left, y: rect.top };
+        ScreenToClient(top, &mut corner);
+        behind(corner.x, corner.y)
+    }
+}
+
+/// A label: no white strip, and the colour of whatever it sits on.
+extern "system" fn static_paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
+    let previous = previous_of(hwnd);
+    match msg {
+        WM_NCPAINT => 0,
+        WM_ERASEBKGND => {
+            fill_client(hwnd, behind_child(hwnd));
+            1
+        }
+        _ => unsafe { CallWindowProcW(previous, hwnd, msg, w, l) },
+    }
+}
+
+/// A button: painted here, so it is rounded and takes the accent when it is the primary action.
+extern "system" fn button_paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
+    let previous = previous_of(hwnd);
+    match msg {
+        WM_ERASEBKGND => {
+            fill_client(hwnd, behind_child(hwnd));
+            1
+        }
+        WM_PAINT => {
+            paint_button(hwnd);
+            0
+        }
+        _ => unsafe { CallWindowProcW(previous, hwnd, msg, w, l) },
+    }
+}
+
+fn text_of(hwnd: Hwnd) -> String {
+    unsafe {
+        let length = GetWindowTextLengthW(hwnd);
+        if length <= 0 {
+            return String::new();
+        }
+        let mut buffer = vec![0u16; length as usize + 1];
+        let read = GetWindowTextW(hwnd, buffer.as_mut_ptr(), length + 1);
+        if read <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buffer[..read as usize])
+    }
+}
+
+fn paint_button(hwnd: Hwnd) {
+    let pressed = unsafe { SendMessageW(hwnd, BM_GETSTATE, 0, 0) } & BST_PUSHED != 0;
+    let text = text_of(hwnd);
+    // The page that is showing is marked with "> " by the window, and the primary action says so
+    // in its own text. Everything else is a quiet button.
+    let active = text.starts_with("> ");
+    let primary = role_of(hwnd as usize) == Role::Primary;
+
+    let (body, ink) = if primary {
+        (if pressed { [76, 116, 224] } else { ACCENT }, ON_ACCENT)
     } else if active {
-        ACTIVE
+        (ACTIVE, INK)
+    } else if pressed {
+        (PRESSED, INK)
     } else {
-        SURFACE
+        (SURFACE, INK)
     };
 
     unsafe {
-        FillRect(item.hdc, &item.rc_item, brush(EDGE));
-        let inner = Rect {
-            left: item.rc_item.left + 1,
-            top: item.rc_item.top + 1,
-            right: item.rc_item.right - 1,
-            bottom: item.rc_item.bottom - 1,
-        };
-        FillRect(item.hdc, &inner, brush(body));
-
-        let font = SendMessageW(item.hwnd_item, WM_GETFONT, 0, 0) as Hfont;
-        if !font.is_null() {
-            SelectObject(item.hdc, font);
-        } else {
-            SelectObject(item.hdc, GetStockObject(DEFAULT_GUI_FONT));
+        let dc = GetDC(hwnd);
+        if dc.is_null() {
+            return;
         }
-        SetBkMode(item.hdc, TRANSPARENT);
-        SetTextColor(item.hdc, colour(if disabled { MUTED } else { INK }));
+        let mut client = Rect::default();
+        GetClientRect(hwnd, &mut client);
+        FillRect(dc, &client, brush(behind_child(hwnd)));
 
-        let shown: Vec<u16> = text.encode_utf16().collect();
+        let inset = 1;
+        let corner = radius(client.bottom - client.top - inset * 2);
+        let border = if primary || active { body } else { EDGE };
+        let pen = CreatePen(0, 1, colour(border));
+        let old_pen = SelectObject(dc, pen);
+        let old_brush = SelectObject(dc, brush(body));
+        RoundRect(
+            dc,
+            client.left + inset,
+            client.top + inset,
+            client.right - inset,
+            client.bottom - inset,
+            corner,
+            corner,
+        );
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(pen);
+
+        if active {
+            // The page you are on gets a short accent bar, so the current page reads at a glance.
+            let bar = Rect {
+                left: client.left + 8,
+                top: client.top + 9,
+                right: client.left + 11,
+                bottom: client.bottom - 9,
+            };
+            FillRect(dc, &bar, brush(ACCENT));
+        }
+
+        let font = SendMessageW(hwnd, WM_GETFONT, 0, 0) as Hfont;
+        if !font.is_null() {
+            SelectObject(dc, font);
+        } else {
+            SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+        }
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, colour(ink));
+
+        let label = text.strip_prefix("> ").unwrap_or(&text);
+        let shown: Vec<u16> = label.encode_utf16().collect();
         let mut area = Rect {
-            left: inner.left + 6,
-            top: inner.top,
-            right: inner.right - 6,
-            bottom: inner.bottom,
+            left: client.left + 8,
+            top: client.top,
+            right: client.right - 8,
+            bottom: client.bottom,
         };
         DrawTextW(
-            item.hdc,
+            dc,
             shown.as_ptr(),
             shown.len() as i32,
             &mut area,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
+        ReleaseDC(hwnd, dc);
     }
 }
 
-extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
-    // Between the moment this procedure is installed and the moment the old one is recorded a
-    // message can arrive. Answering it with the default procedure beats calling nothing.
-    let held = PREVIOUS.load(Ordering::Relaxed);
+/// A list view: the rows are coloured by its own custom draw; the empty part below them is painted
+/// here, because a list view paints that part itself and does not always take the colour it is given.
+extern "system" fn list_paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
+    let previous = previous_of(hwnd);
+    match msg {
+        WM_ERASEBKGND => {
+            fill_client(hwnd, PAPER);
+            1
+        }
+        WM_PAINT => {
+            fill_client(hwnd, PAPER);
+            unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
+        }
+        WM_NOTIFY => {
+            // The column header asks its parent before it paints, so the same answer that colours
+            // the rows colours the header.
+            let head = l as *const NotifyHead;
+            if !head.is_null() && unsafe { (*head).code } == NM_CUSTOMDRAW {
+                let draw = l as *mut ListDraw;
+                let draw = unsafe { &mut *draw };
+                if draw.draw_stage == CDDS_PREPAINT {
+                    return CDRF_NOTIFYITEMDRAW;
+                }
+                if draw.draw_stage == CDDS_ITEMPREPAINT {
+                    draw.clr_text = colour(MUTED);
+                    draw.clr_text_bk = colour(PANEL);
+                    return CDRF_NEWFONT;
+                }
+                return CDRF_DODEFAULT;
+            }
+            unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
+        }
+        _ => unsafe { CallWindowProcW(previous, hwnd, msg, w, l) },
+    }
+}
+
+/// A text box, so the area around the text is dark even when it is read only.
+extern "system" fn edit_paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
+    let previous = previous_of(hwnd);
+    match msg {
+        WM_ERASEBKGND => {
+            fill_client(hwnd, SURFACE);
+            1
+        }
+        _ => unsafe { CallWindowProcW(previous, hwnd, msg, w, l) },
+    }
+}
+
+extern "system" fn top_paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
+    let held = TOP_PREVIOUS.load(Ordering::Relaxed);
     let previous: WndProc = if held == 0 {
         unsafe { core::mem::transmute(DefWindowProcW as *const ()) }
     } else {
@@ -300,28 +502,36 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
                     bottom: client.bottom,
                 };
                 FillRect(dc, &footer, brush(PANEL));
+                // One hairline where the sidebar ends, so the two surfaces read as separate.
+                let divider = Rect {
+                    left: droiddock_layout::SIDEBAR.w,
+                    top: 0,
+                    right: droiddock_layout::SIDEBAR.w + 1,
+                    bottom: client.bottom,
+                };
+                FillRect(dc, &divider, brush(EDGE));
+                let above_footer = Rect {
+                    left: droiddock_layout::SIDEBAR.w,
+                    top: droiddock_layout::FOOTER_STRIP.y,
+                    right: client.right,
+                    bottom: droiddock_layout::FOOTER_STRIP.y + 1,
+                };
+                FillRect(dc, &above_footer, brush(EDGE));
             }
             1
         }
         WM_CTLCOLORSTATIC => {
             let dc = w as Hdc;
-            // A read-only text box sends this message too, and it has no background of its own, so
-            // it is painted here rather than left white.
-            if unsafe { is_edit(l as Hwnd) } {
-                unsafe {
-                    SetTextColor(dc, colour(INK));
-                    SetBkColor(dc, colour(SURFACE));
-                }
-                return brush(SURFACE) as Lresult;
-            }
-            // The label's own background brush still comes back from the library, so a label in the
-            // sidebar keeps the sidebar colour. Only the text colour is decided here.
+            let ink = match role_of(l as usize) {
+                Role::Muted => MUTED,
+                _ => INK,
+            };
             unsafe {
-                SetTextColor(dc, colour(INK));
+                SetTextColor(dc, colour(ink));
                 SetBkColor(dc, colour(PAPER));
                 SetBkMode(dc, TRANSPARENT);
             }
-            unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
+            brush(PAPER) as Lresult
         }
         WM_CTLCOLOREDIT => {
             let dc = w as Hdc;
@@ -331,22 +541,7 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
             }
             brush(SURFACE) as Lresult
         }
-        WM_DRAWITEM => {
-            let item = l as *const DrawItem;
-            if item.is_null() {
-                return 0;
-            }
-            let item = unsafe { &*item };
-            if item.ctl_type != 1 {
-                // Not a button: let the control draw itself.
-                return unsafe { CallWindowProcW(previous, hwnd, msg, w, l) };
-            }
-            draw_button(item);
-            1
-        }
         WM_NOTIFY => {
-            // A list view asks before it paints. Answering here is what makes the rows dark and the
-            // text light, without an owner-drawn list view and without losing scrolling or selection.
             let head = l as *const NotifyHead;
             if !head.is_null() && unsafe { (*head).code } == NM_CUSTOMDRAW {
                 let draw = l as *mut ListDraw;
@@ -365,12 +560,4 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
         }
         _ => unsafe { CallWindowProcW(previous, hwnd, msg, w, l) },
     }
-}
-
-/// The flags a button needs to be drawn here: owner-draw, visible, and reachable with Tab.
-pub fn owner_drawn() -> nwg::ButtonFlags {
-    const BS_OWNERDRAW: u32 = 0x0000_000B;
-    const WS_TABSTOP: u32 = 0x0001_0000;
-    const WS_VISIBLE: u32 = 0x1000_0000;
-    nwg::ButtonFlags::from_bits_truncate(BS_OWNERDRAW | WS_TABSTOP | WS_VISIBLE)
 }

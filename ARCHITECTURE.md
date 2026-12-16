@@ -140,6 +140,13 @@ controls take the Windows theme, and a dark rail with dark buttons needs owner-d
 which this crate does not expose. The two list views are painted in the drawing's colours because
 that control does support it.
 
+The palette lives in `crates/droiddock-app/src/theme.rs`, and it is applied the way Win32 allows
+without replacing a single control: the window procedure is wrapped for the page, the text colour
+and the list rows, and every child gets a small procedure of its own that paints its background in
+the palette's colour and then lets the control draw itself. Buttons are painted there too, so they
+can be rounded and take the accent. Behaviour is unchanged: the same clicks arrive, the same keys
+are typed, every control keeps its own font.
+
 `egui`/`eframe` was the first choice and was abandoned: it does not cross-build for Windows from
 this machine (`dlltool: Permission denied` out of `parking_lot_core`). `native-windows-gui` builds
 to a single small executable and gives the native look the drawing asks for.

@@ -149,9 +149,9 @@ impl Dock {
                 .expect("font");
             fonts.push(font);
         };
-        make_font(10, 400);
-        make_font(12, 600);
-        make_font(16, 600);
+        make_font(12, 400);   // body
+        make_font(11, 600);   // captions and quiet lines
+        make_font(20, 700);   // page titles
 
         let label = |text: &str, x: i32, y: i32, w: i32, h: i32, font: usize| {
             let mut control = nwg::Label::default();
@@ -167,41 +167,48 @@ impl Dock {
             control
         };
 
-        let side_name = label("Run APKPC", 18, 16, 194, 28, 2);
-        let side_sub = label("your apps, your windows", 18, 46, 194, 18, 0);
-        let side_engine_caption = label("ANDROID ENGINE", 18, 580, 194, 16, 0);
-        let side_engine_state = label("checking", 18, 602, 194, 20, 1);
+        let quiet = |control: &nwg::Label| {
+            crate::theme::set_role(&control.handle, crate::theme::Role::Muted);
+        };
+
+        let side_name = label("Run APKPC", 20, 20, 200, 30, 2);
+        let side_sub = label("Android apps, in their own windows", 20, 52, 200, 18, 1);
+        quiet(&side_sub);
+        let side_engine_caption = label("ANDROID ENGINE", 20, 572, 200, 16, 1);
+        quiet(&side_engine_caption);
+        let side_engine_state = label("checking", 20, 592, 200, 22, 0);
 
         let nav = |text: &str, y: i32| {
             let mut control = nwg::Button::default();
             nwg::Button::builder()
-                .flags(crate::theme::owner_drawn())
                 .text(text)
                 .parent(&window)
-                .position((10, y))
-                .size((200, 30))
+                .position((16, y))
+                .size((208, 34))
                 .font(Some(&fonts[0]))
                 .build(&mut control)
                 .expect("nav");
             control
         };
-        let nav_apps = nav("Apps", 84);
-        let nav_store = nav("Store", 118);
-        let nav_settings = nav("Settings", 152);
-        let nav_updates = nav("Updates", 186);
-        let nav_about = nav("About", 220);
+        let nav_apps = nav("Apps", 96);
+        let nav_store = nav("Store", 138);
+        let nav_settings = nav("Settings", 180);
+        let nav_updates = nav("Updates", 222);
+        let nav_about = nav("About", 264);
 
         // ---- Apps -------------------------------------------------------
-        let heading_apps = label("Your apps", CONTENT_X, 22, 300, 32, 2);
-        let txt_app_count = label("0 installed", CONTENT_X + 312, 34, 140, 18, 0);
+        let heading_apps = label("Your apps", CONTENT_X, 22, 320, 34, 2);
+        let txt_app_count = label("0 installed", CONTENT_X + 130, 36, 180, 18, 1);
         let txt_apps_note = label(
             "Every APK you drop in the apks folder appears here. There is no compatibility list.",
             CONTENT_X,
-            60,
+            72,
             CONTENT_W,
             18,
-            0,
+            1,
         );
+        quiet(&txt_app_count);
+        quiet(&txt_apps_note);
         let mut apps_list = nwg::ListView::default();
         nwg::ListView::builder()
             .parent(&window)
@@ -219,7 +226,6 @@ impl Dock {
 
         let mut btn_add_apk = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("+  Add APK")
             .parent(&window)
             .position(layout::ADD_APK.as_position())
@@ -230,7 +236,6 @@ impl Dock {
 
         let mut btn_open_app = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Open in Android")
             .parent(&window)
             .position((layout::ADD_APK.x - 130, layout::ADD_APK.y))
@@ -241,7 +246,6 @@ impl Dock {
 
         let mut btn_own_window = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Own window")
             .parent(&window)
             .position(layout::OWN_WINDOW.as_position())
@@ -251,40 +255,39 @@ impl Dock {
             .expect("own window");
 
         // ---- Store ------------------------------------------------------
-        let heading_store = label("Store", CONTENT_X, 22, 300, 32, 2);
+        let heading_store = label("Store", CONTENT_X, 22, 320, 34, 2);
         let txt_store_note = label(
             "Apps from F-Droid, which are free software and can be redistributed. Nothing here needs an account.",
             CONTENT_X,
-            58,
+            72,
             CONTENT_W,
             18,
-            0,
+            1,
         );
+        quiet(&txt_store_note);
         let mut txt_store_search = nwg::TextBox::default();
         nwg::TextBox::builder()
             .parent(&window)
-            .position((CONTENT_X, 92))
-            .size((500, 26))
+            .position((CONTENT_X, 104))
+            .size((460, 32))
             .font(Some(&fonts[0]))
             .build(&mut txt_store_search)
             .expect("search box");
         let mut btn_store_search = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Search")
             .parent(&window)
-            .position((CONTENT_X + 510, 92))
-            .size((90, 26))
+            .position((CONTENT_X + 470, 104))
+            .size((100, 32))
             .font(Some(&fonts[0]))
             .build(&mut btn_store_search)
             .expect("search");
         let mut btn_store_import = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Load catalogue")
             .parent(&window)
-            .position((CONTENT_X + 608, 92))
-            .size((160, 26))
+            .position((CONTENT_X + 580, 104))
+            .size((170, 32))
             .font(Some(&fonts[0]))
             .build(&mut btn_store_import)
             .expect("import");
@@ -310,11 +313,11 @@ impl Dock {
             layout::STORE_STATUS.y,
             layout::STORE_STATUS.w,
             layout::STORE_STATUS.h,
-            0,
+            1,
         );
+        quiet(&txt_store_status);
         let mut btn_store_install = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Install")
             .parent(&window)
             .position(layout::STORE_INSTALL.as_position())
@@ -324,76 +327,78 @@ impl Dock {
             .expect("install");
 
         // ---- Settings ---------------------------------------------------
-        let heading_settings = label("Settings", CONTENT_X, 22, 300, 32, 2);
+        let heading_settings = label("Settings", CONTENT_X, 22, 320, 34, 2);
         let txt_settings_note = label(
             "These are the numbers the engine passes to the emulator. They are written into engine\\config.txt.",
             CONTENT_X,
-            58,
+            72,
             CONTENT_W,
             18,
-            0,
+            1,
         );
-        let lbl_memory = label("Memory (MB)", CONTENT_X, 100, 150, 18, 0);
-        let lbl_cores = label("CPU cores", CONTENT_X, 136, 150, 18, 0);
-        let lbl_port = label("adb port", CONTENT_X, 172, 150, 18, 0);
+        quiet(&txt_settings_note);
+        let lbl_memory = label("Memory (MB)", CONTENT_X, 116, 150, 18, 0);
+        let lbl_cores = label("CPU cores", CONTENT_X, 156, 150, 18, 0);
+        let lbl_port = label("adb port", CONTENT_X, 196, 150, 18, 0);
         let edit = |x: i32, y: i32| {
             let mut control = nwg::TextBox::default();
             nwg::TextBox::builder()
                 .parent(&window)
                 .position((x, y))
-                .size((120, 24))
+                .size((140, 26))
                 .font(Some(&fonts[0]))
                 .build(&mut control)
                 .expect("edit");
             control
         };
-        let txt_memory = edit(CONTENT_X + 160, 98);
-        let txt_cores = edit(CONTENT_X + 160, 134);
-        let txt_port = edit(CONTENT_X + 160, 170);
+        let txt_memory = edit(CONTENT_X + 180, 112);
+        let txt_cores = edit(CONTENT_X + 180, 152);
+        let txt_port = edit(CONTENT_X + 180, 192);
         let mut btn_save_settings = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Save")
             .parent(&window)
-            .position((CONTENT_X + 160, 206))
-            .size((90, 28))
+            .position((CONTENT_X, 244))
+            .size((110, 34))
             .font(Some(&fonts[0]))
             .build(&mut btn_save_settings)
             .expect("save");
-        let txt_settings_status = label("", CONTENT_X + 160, 244, 400, 18, 0);
-        let txt_settings_hint = label("", CONTENT_X, 274, 520, 18, 0);
+        let txt_settings_status = label("", CONTENT_X, 296, 520, 18, 0);
+        let txt_settings_hint = label("", CONTENT_X, 322, 620, 18, 1);
+        quiet(&txt_settings_hint);
 
         // ---- Updates ----------------------------------------------------
-        let heading_updates = label("Updates", CONTENT_X, 22, 300, 32, 2);
+        let heading_updates = label("Updates", CONTENT_X, 22, 320, 34, 2);
         let txt_updates_note = label(
             "The engine is the emulator folder. This page says what is installed and what the repository offers.",
             CONTENT_X,
-            58,
+            72,
             CONTENT_W,
             18,
-            0,
+            1,
         );
-        let txt_installed = label("Installed: nothing yet", CONTENT_X, 100, 520, 18, 0);
-        let txt_offered = label("Offered: reading...", CONTENT_X, 124, 520, 18, 0);
+        quiet(&txt_updates_note);
+        let txt_installed = label("Installed: nothing yet", CONTENT_X, 116, 620, 18, 0);
+        let txt_offered = label("Offered: reading...", CONTENT_X, 144, 620, 18, 0);
+        quiet(&txt_offered);
         let mut btn_check_engine = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Get or repair the engine")
             .parent(&window)
-            .position((CONTENT_X, 156))
-            .size((200, 28))
+            .position((CONTENT_X, 186))
+            .size((220, 34))
             .font(Some(&fonts[0]))
             .build(&mut btn_check_engine)
             .expect("check engine");
-        let update_status = label("", CONTENT_X, 196, 640, 36, 0);
+        let update_status = label("", CONTENT_X, 238, 700, 40, 0);
 
         // ---- About ------------------------------------------------------
-        let heading_about = label("About", CONTENT_X, 22, 300, 32, 2);
+        let heading_about = label("About", CONTENT_X, 22, 320, 34, 2);
         let mut txt_about_body = nwg::TextBox::default();
         nwg::TextBox::builder()
             .parent(&window)
-            .position((CONTENT_X, 58))
-            .size((600, 120))
+            .position((CONTENT_X, 72))
+            .size((720, 150))
             .font(Some(&fonts[0]))
             .readonly(true)
             .build(&mut txt_about_body)
@@ -411,19 +416,20 @@ impl Dock {
         );
         let mut btn_repo = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Open the project page")
             .parent(&window)
-            .position((CONTENT_X, 190))
-            .size((200, 28))
+            .position((CONTENT_X, 244))
+            .size((210, 34))
             .font(Some(&fonts[0]))
             .build(&mut btn_repo)
             .expect("repo");
 
         // ---- Footer -----------------------------------------------------
-        let engine_label = label("Backend: -", CONTENT_X, 616, 680, 18, 0);
+        let engine_label = label("Backend: -", CONTENT_X, 610, 700, 20, 1);
         let fact = |text: &str, rect: layout::Rect| {
-            label(text, rect.x, rect.y, rect.w, rect.h, 0)
+            let control = label(text, rect.x, rect.y, rect.w, rect.h, 1);
+            quiet(&control);
+            control
         };
         let footer_engine = fact("Engine: not installed", layout::FOOTER_ENGINE);
         let footer_image = fact("Image: not found", layout::FOOTER_IMAGE);
@@ -431,7 +437,6 @@ impl Dock {
         let footer_guest = fact("Android is not running", layout::FOOTER_GUEST);
         let mut btn_start = nwg::Button::default();
         nwg::Button::builder()
-            .flags(crate::theme::owner_drawn())
             .text("Start Android")
             .parent(&window)
             .position(layout::START_BUTTON.as_position())
@@ -439,6 +444,8 @@ impl Dock {
             .font(Some(&fonts[1]))
             .build(&mut btn_start)
             .expect("start");
+        // The one primary action in the window: it is the reason the app exists.
+        crate::theme::set_role(&btn_start.handle, crate::theme::Role::Primary);
 
         let mut ticker = nwg::AnimationTimer::default();
         nwg::AnimationTimer::builder()

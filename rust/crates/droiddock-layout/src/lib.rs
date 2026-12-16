@@ -53,17 +53,17 @@ impl Rect {
 
 /// The drawing's window, less the title bar Windows adds.
 pub const CLIENT: Rect = Rect::new(0, 0, 1100, 690);
-pub const SIDEBAR: Rect = Rect::new(0, 0, 230, 644);
-pub const CONTENT_X: i32 = 254;
-pub const CONTENT_W: i32 = 818;
+pub const SIDEBAR: Rect = Rect::new(0, 0, 240, 644);
+pub const CONTENT_X: i32 = 272;
+pub const CONTENT_W: i32 = 796;
 
 /// The footer strip under the content column.
-pub const FOOTER_STRIP: Rect = Rect::new(230, 644, 870, 46);
-pub const FOOTER_ENGINE: Rect = Rect::new(254, 664, 190, 18);
+pub const FOOTER_STRIP: Rect = Rect::new(240, 644, 860, 46);
+pub const FOOTER_ENGINE: Rect = Rect::new(272, 664, 170, 18);
 pub const FOOTER_IMAGE: Rect = Rect::new(452, 664, 150, 18);
-pub const FOOTER_MODE: Rect = Rect::new(610, 664, 130, 18);
-pub const FOOTER_GUEST: Rect = Rect::new(748, 664, 190, 18);
-pub const START_BUTTON: Rect = Rect::new(942, 656, 130, 34);
+pub const FOOTER_MODE: Rect = Rect::new(612, 664, 120, 18);
+pub const FOOTER_GUEST: Rect = Rect::new(742, 664, 180, 18);
+pub const START_BUTTON: Rect = Rect::new(940, 656, 124, 34);
 
 pub const FOOTER_FACTS: [(&str, Rect); 4] = [
     ("engine", FOOTER_ENGINE),
@@ -72,13 +72,13 @@ pub const FOOTER_FACTS: [(&str, Rect); 4] = [
     ("guest", FOOTER_GUEST),
 ];
 
-pub const APPS_LIST: Rect = Rect::new(CONTENT_X, 88, CONTENT_W, 540);
-pub const STORE_LIST: Rect = Rect::new(CONTENT_X, 132, CONTENT_W, 430);
-pub const STORE_STATUS: Rect = Rect::new(CONTENT_X, 578, 620, 18);
-pub const STORE_INSTALL: Rect = Rect::new(CONTENT_X + CONTENT_W - 110, 570, 110, 32);
-pub const ADD_APK: Rect = Rect::new(CONTENT_X + CONTENT_W - 110, 20, 110, 32);
-pub const OPEN_APP: Rect = Rect::new(ADD_APK.x - 130, ADD_APK.y, 120, ADD_APK.h);
-pub const OWN_WINDOW: Rect = Rect::new(OPEN_APP.x - 130, OPEN_APP.y, 120, OPEN_APP.h);
+pub const APPS_LIST: Rect = Rect::new(CONTENT_X, 104, CONTENT_W, 516);
+pub const STORE_LIST: Rect = Rect::new(CONTENT_X, 152, CONTENT_W, 398);
+pub const STORE_STATUS: Rect = Rect::new(CONTENT_X, 566, 640, 18);
+pub const STORE_INSTALL: Rect = Rect::new(CONTENT_X + CONTENT_W - 116, 558, 116, 34);
+pub const ADD_APK: Rect = Rect::new(CONTENT_X + CONTENT_W - 116, 24, 116, 34);
+pub const OPEN_APP: Rect = Rect::new(ADD_APK.x - 126, ADD_APK.y, 116, ADD_APK.h);
+pub const OWN_WINDOW: Rect = Rect::new(OPEN_APP.x - 126, OPEN_APP.y, 116, OPEN_APP.h);
 
 /// Everything the window draws, for the checks below.
 pub fn all_rects() -> Vec<(&'static str, Rect)> {
