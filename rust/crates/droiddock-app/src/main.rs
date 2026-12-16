@@ -306,14 +306,14 @@ impl Dock {
             format!("Installed: {}", report.version)
         };
         crate::theme::set_text(self.txt_installed, &installed);
-        crate::theme::set_text(self.txt_offered, &format!(
-            "Offered: {} check(s) still open",
-            report
-                .items
-                .iter()
-                .filter(|item| item.state != droiddock_core::ItemState::Ok)
-                .count()
-        ));
+        // The same number as the footer, from the same rule, so the two can never disagree: what
+        // is missing, not what is worth knowing. The items themselves, warnings included, are
+        // listed further down this page in their own words.
+        let open = report.missing_count();
+        crate::theme::set_text(
+            self.txt_offered,
+            &format!("Offered: {open} {} still open", if open == 1 { "check" } else { "checks" }),
+        );
         self.refresh_guest();
     }
 
