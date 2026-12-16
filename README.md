@@ -32,6 +32,10 @@ There are two programs in this repository, and they share the same engine folder
 
 - Starts an Android guest in QEMU from a portable folder that sits next to the app.
 - Lists every `.apk` in `apks\`, reading each one's real package name and launcher screen.
+- Types text from the Windows clipboard into Android: copy in Windows, click the window, press
+  Ctrl+V, and the text lands in the app that is in front inside Android. The other direction is
+  not possible and the window says so: Android 10 and later let nothing outside it read its
+  clipboard unless it is the focused app or the default keyboard.
 - Takes an APK dragged from Explorer and dropped anywhere on the window: it is copied into `apks\`
   and installed if Android is running, the same path the Add APK button uses. A file that is not
   an APK is named in one sentence rather than ignored.
@@ -142,6 +146,9 @@ Stated here rather than discovered later:
   Google's listing publishes for it, and the app's own unpacking code turned it into
   `platform-tools\adb.exe`. The HTTPS request itself is the same Windows code the Store already
   uses for F-Droid, and that has not run on Windows either.
+- **Ctrl+V has never been pressed on Windows.** The clipboard read is Win32 OpenClipboard and
+  GetClipboardData, and the key handling is the window's own message loop; both compile and
+  neither has run on a real machine. The typing underneath them is tested against a scripted adb.
 - **Nothing has been dropped on the window yet.** The window accepts file drops, and the drop
   lands in the same code the Add APK button uses, but Explorer's drag-and-drop is a Windows
   message that has not been delivered to this app on a real machine.
@@ -154,6 +161,9 @@ Stated here rather than discovered later:
 
 - It does not run without the guest: an app in its own window still needs Android running,
   because that is where the picture comes from. The helper in `helper\` produces it.
+- It does not bring text back from Android. Reading the guest's clipboard needs something running
+  inside Android, and this app is not an input method, so copying inside Android and pasting in
+  Windows is out of reach without the helper.
 - It cannot type into an app shown in its own window. The picture arrives, the keyboard and mouse
   do not: for that, use Open in Android, where the guest's own window takes the input.
 - It does not install Android or any driver. The guest runs in software emulation, so the first
