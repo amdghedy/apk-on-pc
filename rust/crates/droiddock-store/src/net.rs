@@ -54,7 +54,7 @@ impl Fetch for WinHttp {
         path: &std::path::Path,
         from: u64,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<u64, String> {
+    ) -> Result<crate::Continued, String> {
         resume_to(url, path, from, progress)
     }
 }
@@ -182,10 +182,10 @@ mod imp {
         path: &std::path::Path,
         from: u64,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<u64, String> {
+    ) -> Result<crate::Continued, String> {
         if from == 0 {
-            get_to(url, path, progress)?;
-            return Ok(0);
+            let written = get_to(url, path, progress)?;
+            return Ok(crate::Continued { started_at: 0, written, total: None });
         }
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -197,7 +197,9 @@ mod imp {
         let mut began_at = from;
         let mut decided = false;
         let mut written: u64 = 0;
+        let mut server_total: u64 = 0;
         transfer(url, Some(&header), &status, &mut |chunk, length| {
+            server_total = length;
             if !decided {
                 decided = true;
                 // 206 is the server saying it started where it was asked to. Anything else that
@@ -218,7 +220,12 @@ mod imp {
         if written == 0 {
             return Err(String::from("the server had nothing more to send"));
         }
-        Ok(began_at)
+        // For a range that runs to the end of the file, the length the server sent is the rest of
+        // it, so the whole file is where it began plus what it sent. That is what the caller
+        // checks against the size it expects: a mirror holding a different file is refused before
+        // a byte is appended to a part file that belongs to the right one.
+        let total = if server_total == 0 { None } else { Some(began_at + server_total) };
+        Ok(crate::Continued { started_at: began_at, written, total })
     }
 
     /// One request, with an optional header, streamed into `sink`.
@@ -386,7 +393,7 @@ pub fn resume_to(
     _path: &std::path::Path,
     _from: u64,
     _progress: &mut dyn FnMut(u64, u64),
-) -> Result<u64, String> {
+) -> Result<crate::Continued, String> {
     Err("this build was not made for Windows, so it cannot download anything".to_string())
 }
 

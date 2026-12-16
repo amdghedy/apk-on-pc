@@ -16,6 +16,25 @@ pub use catalogue::{App, Catalogue, CATALOGUE_URL, REPO_BASE};
 use droiddock_core::{Engine, EngineError};
 use std::path::{Path, PathBuf};
 
+/// What a continued download actually did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Continued {
+    /// Where the server began. Equal to the offset asked for when it honoured the range, 0 when it
+    /// ignored it and sent the whole file again.
+    pub started_at: u64,
+    /// How many bytes this attempt sent.
+    pub written: u64,
+    /// How big the server says the whole file is, when it said.
+    pub total: Option<u64>,
+}
+
+impl Continued {
+    /// Everything in the file now: what was there before this attempt, plus what it sent.
+    pub fn bytes_in_file(&self) -> u64 {
+        self.started_at + self.written
+    }
+}
+
 /// Anything that can fetch a URL. The real one is WinHTTP; a test supplies its own.
 pub trait Fetch {
     /// The whole body, or a sentence explaining why not.
@@ -38,10 +57,10 @@ pub trait Fetch {
 
     /// Continue a file that is already partway there, asking the server for the rest of it.
     ///
-    /// `from` is how many bytes the file already holds. The answer is the offset the server
-    /// actually began at: `from` when it honoured the range, and 0 when it sent the whole file
-    /// from the start. A fetcher that cannot do this says so rather than starting over silently,
-    /// because a caller that appends a whole file to a part file gets a corrupt image.
+    /// `from` is how many bytes the file already holds. The answer says where the server actually
+    /// began, how many bytes it sent, and how big it says the whole file is. A fetcher that cannot
+    /// do this says so rather than starting over silently, because a caller that appends a whole
+    /// file to a part file gets a corrupt image.
     ///
     /// Two gigabytes is not a download anybody should have to make twice: a connection that stops
     /// at 1900 MB has to be able to carry on from there.
@@ -51,7 +70,7 @@ pub trait Fetch {
         path: &std::path::Path,
         from: u64,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<u64, String> {
+    ) -> Result<Continued, String> {
         let _ = (url, path, from, progress);
         Err(String::from("this fetcher cannot continue a download that stopped"))
     }

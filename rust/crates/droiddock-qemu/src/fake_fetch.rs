@@ -67,7 +67,7 @@ impl Fetch for ScriptedFetch {
         path: &std::path::Path,
         from: u64,
         progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<u64, String> {
+    ) -> Result<droiddock_store::Continued, String> {
         self.resumed.borrow_mut().push((url.to_string(), from));
         let whole = self.get(url)?;
         let start = if self.honours_range.get() { from } else { 0 };
@@ -86,7 +86,11 @@ impl Fetch for ScriptedFetch {
             written += piece.len() as u64;
             progress(start + written, start + rest.len() as u64);
         }
-        Ok(start)
+        Ok(droiddock_store::Continued {
+            started_at: start,
+            written,
+            total: Some(whole.len() as u64),
+        })
     }
 
     fn get_to(

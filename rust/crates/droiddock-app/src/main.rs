@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 mod clipboard;
 mod jobs;
+mod single;
 mod theme;
 mod trace;
 mod ui;
@@ -93,8 +94,7 @@ fn main() {
             .lock()
             .map(|slot| slot.clone())
             .unwrap_or_else(|_| String::from("unknown failure"));
-        nwg::modal_error_message(
-            nwg::ControlHandle::NoHandle,
+        single::alert(
             "Run APKPC could not start",
             &format!("{text}\r\n\r\nA copy of this is in RunAPKPC-error.log next to the exe."),
         );
@@ -104,6 +104,16 @@ fn main() {
 fn run() {
     nwg::init().expect("the Windows common controls would not start");
     nwg::Font::set_global_family("Segoe UI").ok();
+
+    // One copy at a time. Two copies would download the same image into the same part file and one
+    // of them would lose it, which is exactly what happened on his machine.
+    if single::already_running() {
+        single::alert(
+            "Run APKPC is already open",
+            "Only one copy of Run APKPC can run at a time, so this one will close.\r\n\r\nUse the window that is already open: two copies would download the same image into the same file, and one of them would lose it.",
+        );
+        return;
+    }
 
     let root = product_root();
     let paths = EnginePaths::new(root.join("engine"), root.join("images"));
@@ -485,8 +495,9 @@ impl Dock {
                 self.refresh_engine();
             }
             Some(crate::jobs::Done::Image(Err(why))) => {
-                // The footer keeps the sentence; the folder goes on a second line, for the log.
-                self.fail(&format!("{why}\nAt: {}", self.root.join("images").display()));
+                // The sentence already carries its own second lines: the reason, the path, the
+                // count the writer made and the size on disk. The footer shows the first line.
+                self.fail(&why);
             }
             Some(crate::jobs::Done::Checked(steps)) => {
                 for (index, (name, verdict, detail)) in self.check_lines.iter().enumerate() {

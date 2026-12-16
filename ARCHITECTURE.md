@@ -73,7 +73,9 @@ order, and each step is a sentence the window can print:
    engine counts once however much of its folder is absent. `EngineReport::missing_count` holds
    that rule, and its tests are the place to change it.
 2. **Already running?** A process id from the last run, checked for liveness. A second click on
-   Start does not start a second guest.
+   Start does not start a second guest. Only one copy of the window runs at a time either: a named
+   mutex refuses the second, because two copies downloading the same image into the same part file
+   is how one of them loses a finished download.
 3. **Spawn.** The same QEMU argument list the engine script used: `q35`, `-cpu max`,
    `-accel tcg,thread=multi`, the port forwarded to `127.0.0.1`, `-display sdl`, the image as a
    cdrom, the serial log to a file. The process id goes into `engine\guest.pid`.

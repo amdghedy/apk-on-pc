@@ -11,7 +11,7 @@
 //! the checksum comes from the same account. That is the same trust the F-Droid catalogue gets,
 //! and it is stated here rather than implied.
 
-use droiddock_store::Fetch;
+use droiddock_store::{Continued, Fetch};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -85,9 +85,14 @@ pub fn is_the_wanted_file(path: &Path, wanted: &Wanted) -> bool {
 
 /// Fetch the image into `folder`, keeping it only if the checksum matches.
 ///
-/// The download goes to `<name>.part` and is renamed only once it has been checked, so a run that
-/// stops halfway leaves nothing that a later run would mistake for the image. A file that is
-/// already there and already matches is left alone: two gigabytes are not downloaded twice.
+/// The download goes to `<name>.part` and is renamed only once it has been checked. A run that
+/// stops leaves the part file where it is, so the next press carries on from there instead of
+/// asking for two gigabytes again. Nothing is deleted on a size mismatch: a file that is not the
+/// size it should be is either a head start or a mystery, and either way it is worth more on disk
+/// than gone, with the numbers to say which.
+///
+/// The only thing that deletes a part file is a checksum that does not match, because that file
+/// cannot be trusted for a resume either.
 pub fn fetch_image(
     fetch: &mut dyn Fetch,
     folder: &Path,
@@ -104,60 +109,123 @@ pub fn fetch_image(
     std::fs::create_dir_all(folder)
         .map_err(|why| format!("could not make the images folder {}: {why}", folder.display()))?;
     let part = folder.join(format!("{}.part", wanted.name));
+    // What the last run's writer said it had put in the file. It is how a file that has been
+    // truncated or replaced since is caught: appending to a hole produces an image that only the
+    // checksum would reject, an hour later.
+    let count_path = folder.join(format!("{}.part.count", wanted.name));
 
-    // What a stopped download left behind is kept and carried on from. Two gigabytes is not a
-    // download anybody should have to make twice. A part that is already as big as the whole file
-    // is not a head start, it is something else entirely, so it goes.
     let mut already = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
     if wanted.bytes != 0 && already >= wanted.bytes {
+        // Not a head start: something else is in that file.
         let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&count_path);
         already = 0;
     }
+    if let Some(count) = read_count(&count_path) {
+        if already < count {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&count_path);
+            already = 0;
+        }
+    }
 
-    let outcome = if already == 0 {
-        fetch.get_to(&wanted.url, &part, progress).map(|_| 0)
+    let attempt = if already == 0 {
+        fetch.get_to(&wanted.url, &part, progress).map(|written| Continued {
+            started_at: 0,
+            written,
+            total: None,
+        })
     } else {
         fetch.resume_to(&wanted.url, &part, already, progress)
     };
-    if let Err(why) = outcome {
-        // The bytes that did arrive stay where they are, so the next press carries on instead of
-        // starting again. The sentence says how far it got, because that is the difference between
-        // a nuisance and two gigabytes lost.
-        let got = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
-        let megabytes = got / (1024 * 1024);
-        let whole = if wanted.bytes == 0 { String::new() } else { format!(" of {}", wanted.bytes / (1024 * 1024)) };
-        // The first line is what the window has room for. The second is why it stopped, which is
-        // what the log needs and the footer cannot show without cutting the sentence in half.
-        if got > 0 {
+
+    let attempt = match attempt {
+        Ok(attempt) => attempt,
+        Err(why) => {
+            let on_disk = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+            write_count(&count_path, on_disk);
             return Err(format!(
-                "Get the Android image stopped at {megabytes}{whole} MB; press it again to carry on\nWhy: {why}"
+                "Get the Android image stopped at {} MB; press it again to carry on\nWhy: {why}\nPath: {} ({} on disk)",
+                on_disk / MEGABYTE,
+                part.display(),
+                bytes_words(on_disk)
             ));
         }
-        return Err(format!("the image was not downloaded\nWhy: {why}"));
+    };
+
+    // A mirror holding a different file, or one that answered with something other than the rest
+    // of this one, is refused before anything is appended to what is already there.
+    if let (Some(total), true) = (attempt.total, wanted.bytes != 0) {
+        if total != wanted.bytes {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&count_path);
+            return Err(format!(
+                "the server's image is a different size, so it was thrown away\nWhy: it says {total} bytes and the published one is {}\nPath: {}",
+                wanted.bytes,
+                part.display()
+            ));
+        }
     }
 
-    let size = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
-    if wanted.bytes != 0 && size != wanted.bytes {
-        let _ = std::fs::remove_file(&part);
+    let on_disk = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+    if wanted.bytes != 0 && on_disk != wanted.bytes {
+        // Kept, not deleted. The writer's count and the size on disk are both in the sentence,
+        // because when they disagree the sentence says which side lost the file.
+        write_count(&count_path, attempt.bytes_in_file().max(on_disk));
+        let next = if on_disk > 0 {
+            "Nothing was deleted; press Get the Android image again to carry on from there."
+        } else {
+            "Nothing is left to carry on from; press Get the Android image again to start again."
+        };
         return Err(format!(
-            "the download is {size} bytes and should be {}, so it was thrown away",
-            wanted.bytes
+            "The download wrote {} MB but the file on disk is {}.\nPath: {} (exists: {})\n{next}",
+            attempt.bytes_in_file() / MEGABYTE,
+            bytes_words(on_disk),
+            part.display(),
+            if on_disk > 0 { "yes" } else { "no" }
         ));
     }
+
     let actual = sha256_of(&part)?;
     if !actual.eq_ignore_ascii_case(&wanted.sha256) {
         let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&count_path);
         return Err(format!(
-            "the image did not match its published SHA-256, so it was thrown away\nWhy: the file hashes to {actual} and the published one is {}",
-            wanted.sha256
+            "the image did not match its published SHA-256, so it was thrown away\nWhy: the file hashes to {actual} and the published one is {}\nPath: {}",
+            wanted.sha256,
+            part.display()
         ));
     }
 
     std::fs::rename(&part, &target)
         .map_err(|why| format!("the image was checked but could not be kept: {why}"))?;
+    let _ = std::fs::remove_file(&count_path);
     Ok(String::from(
         "The image is in place and its SHA-256 matches the published one.",
     ))
+}
+
+/// One megabyte, for the sentences.
+const MEGABYTE: u64 = 1024 * 1024;
+
+/// A count of bytes as a person reads it, in the units that make it short.
+fn bytes_words(bytes: u64) -> String {
+    if bytes >= MEGABYTE {
+        format!("{} MB", bytes / MEGABYTE)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// What the last run's writer said it had written into the part file.
+fn read_count(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn write_count(path: &Path, bytes: u64) {
+    let _ = std::fs::write(path, bytes.to_string());
 }
 
 /// The folder the engine looks in for an image.
@@ -224,9 +292,112 @@ mod tests {
             .with_error("the download from example.invalid stopped part way through");
 
         let error = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).unwrap_err();
-        // The sentence the footer shows, then the reason, which is for the log.
-        assert!(error.lines().next().unwrap().contains("not downloaded"), "{error}");
+        // The sentence the footer shows, then the reason and the path, which are for the log.
+        let first = error.lines().next().unwrap();
+        assert!(first.starts_with("Get the Android image stopped at "), "{error}");
         assert!(error.contains("Why: "), "{error}");
+        assert!(error.contains("Path: "), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A download whose file is taken away while it runs: the case that cost him two gigabytes.
+    struct Vanish {
+        bytes: Vec<u8>,
+        path: PathBuf,
+    }
+
+    impl Fetch for Vanish {
+        fn get(&mut self, _url: &str) -> Result<Vec<u8>, String> {
+            Err(String::from("unused"))
+        }
+
+        fn get_to(
+            &mut self,
+            _url: &str,
+            path: &Path,
+            progress: &mut dyn FnMut(u64, u64),
+        ) -> Result<u64, String> {
+            use std::io::Write;
+            let mut file = std::fs::File::create(path).unwrap();
+            let half = self.bytes.len() / 2;
+            file.write_all(&self.bytes[..half]).unwrap();
+            progress(half as u64, self.bytes.len() as u64);
+            let _ = std::fs::remove_file(&self.path);
+            file.write_all(&self.bytes[half..]).unwrap();
+            progress(self.bytes.len() as u64, self.bytes.len() as u64);
+            Ok(self.bytes.len() as u64)
+        }
+    }
+
+    #[test]
+    fn a_file_taken_away_under_the_download_is_reported_with_both_numbers_and_the_path() {
+        let folder = folder("vanished");
+        let bytes: Vec<u8> = (0..4096).map(|n| (n % 251) as u8).collect();
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut fetch = Vanish { bytes: bytes.clone(), path: folder.join("image.iso.part") };
+
+        let error = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).unwrap_err();
+        let first = error.lines().next().unwrap();
+        assert!(first.contains("The download wrote "), "{error}");
+        assert!(first.contains("the file on disk is 0 bytes"), "{error}");
+        assert!(error.contains("image.iso.part"), "the path is named: {error}");
+        assert!(error.contains("exists: no"), "{error}");
+        assert!(error.contains("start again"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_part_file_shorter_than_the_count_its_writer_reported_starts_again() {
+        let folder = folder("shorter");
+        let bytes: Vec<u8> = (0..4096).map(|n| (n % 13) as u8).collect();
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        // The writer said it had 4000 bytes, and only 1000 are there: the file was truncated or
+        // replaced, so a resume would append to a hole.
+        std::fs::write(folder.join("image.iso.part"), &bytes[..1000]).unwrap();
+        std::fs::write(folder.join("image.iso.part.count"), "4000").unwrap();
+
+        let mut fetch = ScriptedFetch::new().with_file_bytes(&bytes);
+        fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).expect("it should be kept");
+
+        assert!(fetch.resumed().is_empty(), "it must not append to a file that shrank");
+        assert_eq!(std::fs::read(folder.join("image.iso")).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_file_that_is_the_wrong_size_is_kept_rather_than_thrown_away() {
+        let folder = folder("kept");
+        let bytes: Vec<u8> = (0..4096).map(|n| (n % 31) as u8).collect();
+        let wanted = wanted_for(&bytes);
+
+        // A transfer that reports success having put only a quarter of the file on disk, which is
+        // what a short body from a mirror looks like.
+        struct Short;
+        impl Fetch for Short {
+            fn get(&mut self, _url: &str) -> Result<Vec<u8>, String> {
+                Err(String::from("unused"))
+            }
+            fn get_to(
+                &mut self,
+                _url: &str,
+                path: &Path,
+                _progress: &mut dyn FnMut(u64, u64),
+            ) -> Result<u64, String> {
+                use std::io::Write;
+                let mut file = std::fs::File::create(path).unwrap();
+                file.write_all(&vec![7u8; 1024]).unwrap();
+                Ok(1024)
+            }
+        }
+
+        let error = fetch_image(&mut Short, &folder, &wanted, &mut |_, _| {}).unwrap_err();
+        assert!(error.contains("Nothing was deleted"), "{error}");
+        assert!(
+            folder.join("image.iso.part").exists(),
+            "the bytes that did arrive must survive a size mismatch"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
