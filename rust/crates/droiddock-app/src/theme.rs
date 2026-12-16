@@ -142,6 +142,7 @@ pub fn selected(id: u32) -> Option<usize> {
 /// Show one page. One call, because the scene switches every kind of thing it holds: a page's
 /// buttons, its fields, its tables and its text all arrive together or not at all.
 pub fn show_page(page: u8) {
+    FRAMES_TO_LOG.store(2, Ordering::Relaxed);
     let mut held = scene::lock();
     held.show_page(page);
     let (lines, buttons, fields, tables) = held.counts();
@@ -486,6 +487,13 @@ static BEAT: AtomicU64 = AtomicU64::new(0);
 static STUCK_REPORTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Frames right after a page change are written step by step, because that is the frame that has
+/// gone wrong twice. A process that dies inside the frame cannot be watched from outside, so the
+/// step has to reach the file before the call is made.
+static LOG_STEPS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static FRAMES_TO_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+
 fn at_step(kind: &'static str, id: u32, rect: scene::Rect) {
     if let Ok(mut held) = STEP.lock() {
         *held = Step {
@@ -498,6 +506,12 @@ fn at_step(kind: &'static str, id: u32, rect: scene::Rect) {
         };
     }
     BEAT.fetch_add(1, Ordering::Relaxed);
+    if LOG_STEPS.load(Ordering::Relaxed) {
+        crate::trace::line(&format!(
+            "  step: {kind} id={id} rect {},{} {},{}",
+            rect.left, rect.top, rect.right, rect.bottom
+        ));
+    }
 }
 
 /// Watch the frame from outside. If one frame has been running for seconds without reaching its
@@ -798,6 +812,11 @@ fn window_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
             let (lines, buttons, fields, tables) = held.counts();
             IN_FRAME.store(true, Ordering::Relaxed);
             STUCK_REPORTED.store(false, Ordering::Relaxed);
+            let logging = FRAMES_TO_LOG.load(Ordering::Relaxed) > 0;
+            if logging {
+                FRAMES_TO_LOG.fetch_sub(1, Ordering::Relaxed);
+            }
+            LOG_STEPS.store(logging, Ordering::Relaxed);
             // Written before the drawing and after it, so a frame that stops half way says so:
             // the last line of the trace is then "drawing" with no "drawn" after it.
             crate::trace::line(&format!(
