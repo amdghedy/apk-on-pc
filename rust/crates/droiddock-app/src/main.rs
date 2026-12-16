@@ -469,9 +469,11 @@ impl Dock {
                     }
                 }
                 let summary = droiddock_backends::check_summary(&steps).as_str().to_string();
-                self.message(&summary);
                 log_failure(&self.root, &format!("self-check: {summary}"));
+                // The refresh writes the backend line itself, so it has to happen before the
+                // sentence, or the sentence is replaced a moment after it is written.
                 self.refresh_engine();
+                self.message(&summary);
             }
             Some(crate::jobs::Done::Installed(Ok(sentence))) => {
                 self.message(&sentence);

@@ -71,13 +71,13 @@ pub fn run(engine: &dyn Engine, images: &Path, apk: Option<&Path>) -> Vec<Step> 
     // 1. The engine: the emulator itself.
     match item("qemushare") {
         Some(found) if found.state == ItemState::Ok => {
-            steps.push(Step::pass("The emulator", format!("{} is in place", found.detail)))
+            steps.push(Step::pass("emulator", format!("{} is in place", found.detail)))
         }
         Some(found) => steps.push(Step::fail(
-            "The emulator",
+            "emulator",
             format!("{}. Press Get or repair the engine on this page.", found.detail),
         )),
-        None => steps.push(Step::fail("The emulator", "the engine did not report on itself")),
+        None => steps.push(Step::fail("emulator", "the engine did not report on itself")),
     }
 
     // 2. adb: the tool that talks to Android.
@@ -142,19 +142,19 @@ pub fn run(engine: &dyn Engine, images: &Path, apk: Option<&Path>) -> Vec<Step> 
     // 5 and 6. The two steps that need an app to try.
     let Some(apk) = apk else {
         steps.push(Step::skipped(
-            "Installing an app",
+            "installing an app",
             "no app was chosen, so this was not tried. Add an APK and run the check again.",
         ));
-        steps.push(Step::skipped("Starting an app", "nothing was installed to start."));
+        steps.push(Step::skipped("starting an app", "nothing was installed to start."));
         return steps;
     };
 
     match engine.install_apk(apk) {
-        Ok(report) => steps.push(Step::pass("Installing an app", report.detail.as_str())),
+        Ok(report) => steps.push(Step::pass("installing an app", report.detail.as_str())),
         Err(error) => {
-            steps.push(Step::fail("Installing an app", error.sentence()));
+            steps.push(Step::fail("installing an app", error.sentence()));
             steps.push(Step::skipped(
-                "Starting an app",
+                "starting an app",
                 "nothing was installed, so there was nothing to start.",
             ));
             return steps;
@@ -164,13 +164,13 @@ pub fn run(engine: &dyn Engine, images: &Path, apk: Option<&Path>) -> Vec<Step> 
     match droiddock_core::apk::read_apk(apk) {
         Ok(info) => match engine.open_app(&info.package, &info.launch_activity) {
             Ok(()) => steps.push(Step::pass(
-                "Starting an app",
+                "starting an app",
                 format!("Android was asked to open {}", info.package),
             )),
-            Err(error) => steps.push(Step::fail("Starting an app", error.sentence())),
+            Err(error) => steps.push(Step::fail("starting an app", error.sentence())),
         },
         Err(error) => steps.push(Step::fail(
-            "Starting an app",
+            "starting an app",
             format!("the APK's manifest could not be read: {error}"),
         )),
     }

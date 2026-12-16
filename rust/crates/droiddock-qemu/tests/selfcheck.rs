@@ -28,13 +28,13 @@ fn on_a_bare_machine_every_step_names_itself_and_the_summary_names_the_first_fai
     let names: Vec<&str> = steps.iter().map(|step| step.name).collect();
     assert_eq!(
         names,
-        vec!["The emulator", "adb", "Android image", "Android running", "Installing an app", "Starting an app"]
+        vec!["emulator", "adb", "Android image", "Android running", "installing an app", "starting an app"]
     );
     assert!(steps[0].ok == false && !steps[0].skipped, "the emulator should be a real failure");
     assert!(steps[4].skipped && steps[5].skipped, "nothing to install means not tried, not failed");
 
     let summary = selfcheck::summary(&steps);
-    assert!(summary.as_str().contains("The emulator failed"), "{}", summary.as_str());
+    assert!(summary.as_str().contains("emulator failed"), "{}", summary.as_str());
     assert!(
         summary.as_str().contains("bios-256k.bin"),
         "the failing step's own words should be in the sentence: {}",
