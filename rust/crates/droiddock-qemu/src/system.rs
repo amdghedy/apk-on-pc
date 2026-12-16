@@ -37,6 +37,24 @@ pub trait System {
     fn now_millis(&self) -> u64;
 }
 
+/// The folder to start a program in.
+///
+/// Windows answers CreateProcess with ERROR_DIRECTORY (267) when the working directory does not
+/// exist, and names the program rather than the folder, so the message reads as if the program
+/// were wrong. The engine folder is only created when something writes into it, so a product
+/// folder that has never saved a setting does not have one yet. Make it; if that cannot be done,
+/// start the program in its own folder, which has to exist because the program is in it.
+fn working_directory(program: &Path, cwd: &Path) -> PathBuf {
+    if std::fs::create_dir_all(cwd).is_ok() && cwd.is_dir() {
+        return cwd.to_path_buf();
+    }
+    program
+        .parent()
+        .filter(|folder| folder.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// The real machine.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RealSystem;
@@ -127,9 +145,10 @@ impl System for RealSystem {
     }
 
     fn spawn(&self, program: &Path, args: &[String], cwd: &Path) -> Result<u32, String> {
+        let working = working_directory(program, cwd);
         let child = std::process::Command::new(program)
             .args(args)
-            .current_dir(cwd)
+            .current_dir(&working)
             .spawn()
             .map_err(|e| format!("{}: {e}", program.display()))?;
         Ok(child.id())
@@ -167,5 +186,40 @@ impl System for RealSystem {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as u64)
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_working_directory_that_does_not_exist_yet_is_made() {
+        let root = std::env::temp_dir().join("runapkpc-spawn-test");
+        let _ = std::fs::remove_dir_all(&root);
+        let program = root.join("qemu").join("qemu-system-x86_64.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"not really a program").unwrap();
+
+        let engine = root.join("engine");
+        assert!(!engine.exists());
+        let chosen = working_directory(&program, &engine);
+        assert_eq!(chosen, engine, "the engine folder is made and then used");
+        assert!(engine.is_dir());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_made_falls_back_to_the_program_s_own_folder() {
+        let root = std::env::temp_dir().join("runapkpc-spawn-test-2");
+        let _ = std::fs::remove_dir_all(&root);
+        let program = root.join("qemu").join("qemu-system-x86_64.exe");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, b"not really a program").unwrap();
+
+        // A file where the folder should be: the folder cannot be made.
+        let blocked = root.join("engine");
+        std::fs::write(&blocked, b"a file, not a folder").unwrap();
+        let chosen = working_directory(&program, &blocked);
+        assert_eq!(chosen, root.join("qemu"));
     }
 }
