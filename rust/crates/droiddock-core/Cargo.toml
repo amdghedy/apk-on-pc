@@ -1,0 +1,9 @@
+[package]
+name = "droiddock-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Engine trait, shared types and the parts of DroidDock that know nothing about QEMU"
+
+[dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }

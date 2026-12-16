@@ -1,0 +1,9 @@
+[package]
+name = "droiddock-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The future backend: runs apps without a bundled emulator. A stub that proves the seam."
+
+[dependencies]
+droiddock-core = { path = "../droiddock-core" }

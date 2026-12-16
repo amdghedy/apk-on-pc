@@ -1,0 +1,11 @@
+# Copy to .cargo/config.toml and point it at your MinGW-w64 folder.
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"
+rustflags = [
+  "-L", "/path/to/mingw64/x86_64-w64-mingw32/lib",
+  "-L", "/path/to/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0",
+  "-C", "target-feature=+crt-static",
+  "-C", "link-arg=/path/to/mingw64/x86_64-w64-mingw32/lib/crt2.o",
+  "-C", "link-arg=/path/to/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/crtbegin.o",
+  "-C", "link-arg=/path/to/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/crtend.o",
+]

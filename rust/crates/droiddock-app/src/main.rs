@@ -1,0 +1,356 @@
+#![windows_subsystem = "windows"]
+// DroidDock, Rust build.
+//
+// The window holds a `Box<dyn Engine>` handed to it by droiddock-backends. It names no emulator,
+// no binary and no adb. Every control here mirrors app/MainWindow.xaml, which is the drawing the
+// owner approved; the palette differs because these are stock Win32 controls (see ARCHITECTURE.md).
+
+use droiddock_backends as backends;
+use droiddock_core::engine::{EngineReport, GuestState};
+use droiddock_core::{Config, EnginePaths};
+use native_windows_gui as nwg;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+mod ui;
+
+use ui::{Dock, View};
+
+/// The product folder: the folder holding the exe, its engine folder, its images and its apks.
+fn product_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn apk_files(root: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(root.join("apks"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(|ext| ext.eq_ignore_ascii_case("apk"))
+                        .unwrap_or(false)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+fn summary(report: &EngineReport) -> String {
+    let missing = report
+        .items
+        .iter()
+        .filter(|item| item.state != droiddock_core::ItemState::Ok)
+        .count();
+    format!(
+        "Backend: {}    {} missing item(s)    {}",
+        report.kind.name(),
+        missing,
+        report.version
+    )
+}
+
+fn main() {
+    nwg::init().expect("the Windows common controls would not start");
+    nwg::Font::set_global_family("Segoe UI").ok();
+
+    let root = product_root();
+    let paths = EnginePaths::new(root.join("engine"), root.join("images"));
+    let engine = backends::chosen(paths);
+
+    let dock = Rc::new(RefCell::new(Dock::build(engine, root)));
+
+    let window_handle = dock.borrow().window.handle;
+    let handler = {
+        let dock = dock.clone();
+        nwg::full_bind_event_handler(
+            &window_handle,
+            move |event, _data, handle| {
+                let dock = dock.borrow();
+                match event {
+                    nwg::Event::OnWindowClose => dock.window.close(),
+                    nwg::Event::OnButtonClick => dock.on_click(handle),
+                    _ => {}
+                }
+            },
+        )
+    };
+
+    dock.borrow().refresh_all();
+    nwg::dispatch_thread_events();
+    nwg::unbind_event_handler(&handler);
+}
+
+/// Turn a set of controls on or off together. The controls have different types, so this has to
+/// expand to one call each.
+macro_rules! show {
+    ($visible:expr, $($control:expr),* $(,)?) => {
+        $( $control.set_visible($visible); )*
+    };
+}
+
+impl Dock {
+    fn on_click(&self, handle: nwg::ControlHandle) {
+        if handle == self.nav_apps.handle {
+            self.show(View::Apps);
+        } else if handle == self.nav_store.handle {
+            self.show(View::Store);
+        } else if handle == self.nav_settings.handle {
+            self.show(View::Settings);
+        } else if handle == self.nav_updates.handle {
+            self.show(View::Updates);
+        } else if handle == self.nav_about.handle {
+            self.show(View::About);
+        } else if handle == self.btn_start.handle {
+            self.toggle_guest();
+        } else if handle == self.btn_add_apk.handle {
+            self.txt_apps_note.set_text(
+                "Put APK files in the apks folder next to the exe. They appear in this list the next time you open the window.",
+            );
+            self.refresh_apps();
+        } else if handle == self.btn_save_settings.handle {
+            self.save_settings();
+        } else if handle == self.btn_store_search.handle || handle == self.btn_store_import.handle {
+            self.txt_store_status.set_text(
+                "The catalogue is not in the Rust build yet. The PowerShell build in app\\ still has it.",
+            );
+        } else if handle == self.btn_store_install.handle {
+            self.txt_store_status
+                .set_text("Nothing is selected, and installing from the catalogue is not ported yet.");
+        } else if handle == self.btn_check_engine.handle {
+            let report = self.engine.probe();
+            self.update_status.set_text(&summary(&report));
+            self.refresh_engine();
+        } else if handle == self.btn_repo.handle {
+            open_in_browser("https://github.com/amdghedy/apk-on-pc");
+        }
+    }
+
+    /// Probe the backend and paint what it says into the sidebar and the footer.
+    pub fn refresh_engine(&self) {
+        let report = self.engine.probe();
+        self.side_engine_state.set_text(if report.installed {
+            "in place"
+        } else {
+            "not installed"
+        });
+        self.footer_engine.set_text(if report.installed {
+            "Engine: in place"
+        } else {
+            "Engine: not installed"
+        });
+        self.footer_image.set_text(if self.root.join("images").exists() {
+            "Image: folder found"
+        } else {
+            "Image: not found"
+        });
+        self.footer_mode.set_text("Mode: software");
+        self.engine_label.set_text(&summary(&report));
+        self.txt_installed
+            .set_text(&format!("Installed: {}", report.version));
+        self.txt_offered.set_text(&format!(
+            "Offered: {} check(s) still open",
+            report
+                .items
+                .iter()
+                .filter(|item| item.state != droiddock_core::ItemState::Ok)
+                .count()
+        ));
+        self.refresh_guest();
+    }
+
+    /// Guest state comes from the backend, never from a flag kept in the window.
+    pub fn refresh_guest(&self) {
+        let status = self.engine.status();
+        let running = status.state != GuestState::NotRunning;
+        self.btn_start
+            .set_text(if running { "Stop Android" } else { "Start Android" });
+        self.footer_guest.set_text(if running {
+            "Android is running"
+        } else {
+            "Android is not running"
+        });
+    }
+
+    fn toggle_guest(&self) {
+        let running = self.engine.status().state != GuestState::NotRunning;
+        if running {
+            match self.engine.stop() {
+                Ok(()) => self.message("Android stopped"),
+                Err(error) => self.message(&error.sentence()),
+            }
+        } else {
+            match self.engine.boot() {
+                Ok(report) => self.message(report.detail.as_str()),
+                Err(error) => self.message(&error.sentence()),
+            }
+        }
+        self.refresh_guest();
+    }
+
+    /// A sentence for the line under the pages. Always visible, so an error cannot hide on a tab
+    /// the user is not looking at.
+    fn message(&self, text: &str) {
+        let kind = self.engine.kind().name();
+        self.engine_label
+            .set_text(&format!("Backend: {kind}    {text}"));
+    }
+
+    pub fn refresh_apps(&self) {
+        let files = apk_files(&self.root);
+        self.apps_list.clear();
+        for path in &files {
+            let name = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let file = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_string();
+            self.apps_list.insert_items_row(
+                None,
+                &[
+                    ui::cell(0, &name),
+                    ui::cell(1, &format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))),
+                    ui::cell(2, &file),
+                ],
+            );
+        }
+        self.txt_app_count.set_text(&format!(
+            "{} installed",
+            if files.is_empty() { 0 } else { files.len() }
+        ));
+        if files.is_empty() {
+            self.txt_apps_note.set_text(
+                "No APKs yet. Put one in the apks folder next to the exe, then reopen this window.",
+            );
+        }
+    }
+
+    pub fn load_settings(&self) {
+        let config = Config::read(&self.root.join("engine").join("config.txt"));
+        self.txt_memory.set_text(&config.memory_mb.to_string());
+        self.txt_cores.set_text(&config.cores.to_string());
+        self.txt_port.set_text(&config.port.to_string());
+        self.txt_settings_hint.set_text(&format!(
+            "The engine folder is {}.",
+            self.engine.paths().home().display()
+        ));
+    }
+
+    fn save_settings(&self) {
+        match Config::validate(
+            &self.txt_memory.text(),
+            &self.txt_cores.text(),
+            &self.txt_port.text(),
+        ) {
+            Ok((memory, cores, port)) => {
+                let path = self.root.join("engine").join("config.txt");
+                let current = std::fs::read_to_string(&path).unwrap_or_default();
+                let rewritten = Config::rewrite(&current, memory, cores, port);
+                match std::fs::write(&path, rewritten) {
+                    Ok(()) => self
+                        .txt_settings_status
+                        .set_text("Saved. The engine reads this the next time Android starts."),
+                    Err(error) => self
+                        .txt_settings_status
+                        .set_text(&format!("Could not write {}: {error}", path.display())),
+                }
+            }
+            Err(error) => self.txt_settings_status.set_text(&error.sentence()),
+        }
+    }
+
+    pub fn refresh_all(&self) {
+        self.refresh_engine();
+        self.refresh_apps();
+        self.load_settings();
+        self.show(View::Apps);
+    }
+
+    /// Show one page and mark the active nav entry. Stock buttons cannot change colour, so the
+    /// active page carries a marker instead.
+    pub fn show(&self, view: View) {
+        let apps = view == View::Apps;
+        let store = view == View::Store;
+        let settings = view == View::Settings;
+        let updates = view == View::Updates;
+        let about = view == View::About;
+
+        for (button, active, label) in [
+            (&self.nav_apps, apps, "Apps"),
+            (&self.nav_store, store, "Store"),
+            (&self.nav_settings, settings, "Settings"),
+            (&self.nav_updates, updates, "Updates"),
+            (&self.nav_about, about, "About"),
+        ] {
+            let shown = if active {
+                format!("> {label}")
+            } else {
+                label.to_string()
+            };
+            button.set_text(&shown);
+        }
+
+        self.heading_apps.set_visible(apps);
+        self.txt_app_count.set_visible(apps);
+        self.txt_apps_note.set_visible(apps);
+        self.apps_list.set_visible(apps);
+        self.btn_add_apk.set_visible(apps);
+
+        show!(
+            store,
+            &self.heading_store,
+            &self.txt_store_note,
+            &self.txt_store_search,
+            &self.btn_store_search,
+            &self.btn_store_import,
+            &self.store_list,
+            &self.txt_store_status,
+            &self.btn_store_install
+        );
+        show!(
+            settings,
+            &self.heading_settings,
+            &self.txt_settings_note,
+            &self.lbl_memory,
+            &self.txt_memory,
+            &self.lbl_cores,
+            &self.txt_cores,
+            &self.lbl_port,
+            &self.txt_port,
+            &self.btn_save_settings,
+            &self.txt_settings_status,
+            &self.txt_settings_hint
+        );
+        show!(
+            updates,
+            &self.heading_updates,
+            &self.txt_updates_note,
+            &self.txt_installed,
+            &self.txt_offered,
+            &self.btn_check_engine,
+            &self.update_status
+        );
+        show!(about, &self.heading_about, &self.txt_about_body, &self.btn_repo);
+    }
+}
+
+#[cfg(windows)]
+fn open_in_browser(url: &str) {
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+}

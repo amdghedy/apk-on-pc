@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/droiddock-core",
+    "crates/droiddock-layout",
+    "crates/droiddock-backends",
+    "crates/droiddock-qemu",
+    "crates/droiddock-native",
+    "crates/droiddock-dex",
+    "crates/droiddock-app",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

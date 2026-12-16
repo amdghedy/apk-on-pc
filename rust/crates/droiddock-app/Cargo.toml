@@ -1,0 +1,16 @@
+[package]
+name = "droiddock-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The window. Holds a Box<dyn Engine> from droiddock-backends and cannot see past it"
+
+[[bin]]
+name = "droiddock"
+path = "src/main.rs"
+
+[dependencies]
+droiddock-core = { path = "../droiddock-core" }
+droiddock-layout = { path = "../droiddock-layout" }
+droiddock-backends = { path = "../droiddock-backends" }
+native-windows-gui = "1"

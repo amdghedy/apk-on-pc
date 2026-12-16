@@ -1,0 +1,12 @@
+[package]
+name = "droiddock-dex"
+version = "0.1.0"
+edition = "2021"
+description = "From-zero Android app runtime: DEX loading and execution in a host process"
+
+[dependencies]
+
+[[bin]]
+name = "droiddock-dex"
+path = "src/main.rs"
+

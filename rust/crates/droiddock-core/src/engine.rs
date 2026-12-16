@@ -1,0 +1,184 @@
+//! The trait every backend implements, and the small types it speaks in.
+
+use crate::{EnginePaths, Message};
+use std::path::Path;
+
+/// Which backend the app asked for. The window only ever sees a `Box<dyn Engine>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineKind {
+    /// The bundled QEMU build, driven over a command line and adb.
+    Qemu,
+    /// A future backend that runs apps without a bundled emulator.
+    Native,
+}
+
+impl EngineKind {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "qemu" => Some(Self::Qemu),
+            "native" => Some(Self::Native),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Qemu => "qemu",
+            Self::Native => "native",
+        }
+    }
+}
+
+/// What a backend can do at all, as opposed to whether it can do it right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub boot: bool,
+    pub install: bool,
+    pub open_app: bool,
+    pub capture: bool,
+}
+
+impl Capabilities {
+    pub const NONE: Self = Self { boot: false, install: false, open_app: false, capture: false };
+}
+
+/// One line of a preflight report: is this piece here, and if not what should the user do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightItem {
+    pub id: String,
+    pub label: String,
+    pub state: ItemState,
+    pub detail: String,
+    pub fix: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemState {
+    Ok,
+    Warn,
+    Missing,
+}
+
+impl ItemState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+/// What the backend found when it looked at its own installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineReport {
+    pub kind: EngineKind,
+    pub installed: bool,
+    pub version: String,
+    pub items: Vec<PreflightItem>,
+}
+
+impl EngineReport {
+    pub fn ready(&self) -> bool {
+        self.items.iter().all(|item| item.state != ItemState::Missing)
+    }
+}
+
+/// Where the guest is, right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestState {
+    NotRunning,
+    Starting,
+    Running,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestStatus {
+    pub state: GuestState,
+    pub detail: Message,
+}
+
+impl GuestStatus {
+    pub fn not_running() -> Self {
+        Self { state: GuestState::NotRunning, detail: Message::new("Android is not running.") }
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, GuestState::Starting | GuestState::Running)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootReport {
+    pub detail: Message,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallReport {
+    pub detail: Message,
+}
+
+/// Everything the app can ask of an emulator. Nothing here mentions QEMU, adb or a process.
+pub trait Engine {
+    /// Which backend this is, for the window to show and for the tests to assert on.
+    fn kind(&self) -> EngineKind;
+
+    /// What this backend can do at all.
+    fn capabilities(&self) -> Capabilities;
+
+    /// Look at what is installed and say what is missing, in sentences.
+    fn probe(&self) -> EngineReport;
+
+    /// Where the guest is now.
+    fn status(&self) -> GuestStatus;
+
+    /// Start the guest.
+    fn boot(&self) -> Result<BootReport, EngineError>;
+
+    /// Stop the guest.
+    fn stop(&self) -> Result<(), EngineError>;
+
+    /// Install an APK that is already on disk.
+    fn install_apk(&self, apk: &Path) -> Result<InstallReport, EngineError>;
+
+    /// Open an installed app by package and activity.
+    fn open_app(&self, package: &str, activity: &str) -> Result<(), EngineError>;
+
+    /// Where this backend keeps its files, so the window can show a folder.
+    fn paths(&self) -> &EnginePaths;
+}
+
+/// A failure the window can print as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineError {
+    /// The backend cannot do this at all, by design.
+    Unsupported { what: String },
+    /// The backend can, but something is missing or said no.
+    Refused { why: Message },
+}
+
+impl EngineError {
+    pub fn unsupported(what: impl Into<String>) -> Self {
+        Self::Unsupported { what: what.into() }
+    }
+
+    pub fn refused(why: impl Into<String>) -> Self {
+        Self::Refused { why: Message::new(why) }
+    }
+
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Unsupported { what } => format!("{what} is not available in this build yet."),
+            Self::Refused { why } => why.0.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.sentence())
+    }
+}
+
+impl std::error::Error for EngineError {}

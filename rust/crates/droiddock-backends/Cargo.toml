@@ -1,0 +1,11 @@
+[package]
+name = "droiddock-backends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The only crate that names a concrete engine. The window depends on this, not on QEMU"
+
+[dependencies]
+droiddock-core = { path = "../droiddock-core" }
+droiddock-qemu = { path = "../droiddock-qemu" }
+droiddock-native = { path = "../droiddock-native" }
