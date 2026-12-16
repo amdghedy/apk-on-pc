@@ -160,6 +160,7 @@ impl Dock {
                 .parent(&window)
                 .position((x, y))
                 .size((w, h))
+                .background_color(Some(crate::theme::behind(x, y)))
                 .font(Some(&fonts[font]))
                 .build(&mut control)
                 .expect("label");
@@ -174,6 +175,7 @@ impl Dock {
         let nav = |text: &str, y: i32| {
             let mut control = nwg::Button::default();
             nwg::Button::builder()
+                .flags(crate::theme::owner_drawn())
                 .text(text)
                 .parent(&window)
                 .position((10, y))
@@ -217,6 +219,7 @@ impl Dock {
 
         let mut btn_add_apk = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("+  Add APK")
             .parent(&window)
             .position(layout::ADD_APK.as_position())
@@ -227,6 +230,7 @@ impl Dock {
 
         let mut btn_open_app = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Open in Android")
             .parent(&window)
             .position((layout::ADD_APK.x - 130, layout::ADD_APK.y))
@@ -237,6 +241,7 @@ impl Dock {
 
         let mut btn_own_window = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Own window")
             .parent(&window)
             .position(layout::OWN_WINDOW.as_position())
@@ -265,6 +270,7 @@ impl Dock {
             .expect("search box");
         let mut btn_store_search = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Search")
             .parent(&window)
             .position((CONTENT_X + 510, 92))
@@ -274,6 +280,7 @@ impl Dock {
             .expect("search");
         let mut btn_store_import = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Load catalogue")
             .parent(&window)
             .position((CONTENT_X + 608, 92))
@@ -307,6 +314,7 @@ impl Dock {
         );
         let mut btn_store_install = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Install")
             .parent(&window)
             .position(layout::STORE_INSTALL.as_position())
@@ -344,6 +352,7 @@ impl Dock {
         let txt_port = edit(CONTENT_X + 160, 170);
         let mut btn_save_settings = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Save")
             .parent(&window)
             .position((CONTENT_X + 160, 206))
@@ -368,6 +377,7 @@ impl Dock {
         let txt_offered = label("Offered: reading...", CONTENT_X, 124, 520, 18, 0);
         let mut btn_check_engine = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Get or repair the engine")
             .parent(&window)
             .position((CONTENT_X, 156))
@@ -401,6 +411,7 @@ impl Dock {
         );
         let mut btn_repo = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Open the project page")
             .parent(&window)
             .position((CONTENT_X, 190))
@@ -420,6 +431,7 @@ impl Dock {
         let footer_guest = fact("Android is not running", layout::FOOTER_GUEST);
         let mut btn_start = nwg::Button::default();
         nwg::Button::builder()
+            .flags(crate::theme::owner_drawn())
             .text("Start Android")
             .parent(&window)
             .position(layout::START_BUTTON.as_position())

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 mod jobs;
+mod theme;
 mod ui;
 mod viewer;
 
@@ -132,6 +133,7 @@ fn run() {
         )
     };
 
+    theme::apply(&dock.borrow().window);
     dock.borrow().refresh_all();
     nwg::dispatch_thread_events();
     nwg::unbind_event_handler(&handler);
