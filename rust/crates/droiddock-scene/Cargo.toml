@@ -1,0 +1,8 @@
+[package]
+name = "droiddock-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What the window shows: the lines, buttons, fields and tables, and which page each belongs to"
+
+[dependencies]

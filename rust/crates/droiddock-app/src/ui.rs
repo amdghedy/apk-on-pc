@@ -170,12 +170,14 @@ impl Dock {
         let button = |page: u8, text: &str, rect: (i32, i32, i32, i32), role: crate::theme::Role| {
             crate::theme::button(page, rect, text, role)
         };
-        let nav = |text: &str, y: i32| button(everywhere, text, (16, y, 208, 34), crate::theme::Role::Nav);
-        let nav_apps = nav("Apps", 96);
-        let nav_store = nav("Store", 138);
-        let nav_settings = nav("Settings", 180);
-        let nav_updates = nav("Updates", 222);
-        let nav_about = nav("About", 264);
+        // A sidebar entry knows the page it goes to, so the window can work out which one is lit
+        // from the page that is showing rather than from a flag set somewhere else.
+        let nav = |page: u8, text: &str, y: i32| crate::theme::nav(page, (16, y, 208, 34), text);
+        let nav_apps = nav(apps_page, "Apps", 96);
+        let nav_store = nav(store_page, "Store", 138);
+        let nav_settings = nav(settings_page, "Settings", 180);
+        let nav_updates = nav(updates_page, "Updates", 222);
+        let nav_about = nav(about_page, "About", 264);
 
         // ---- Apps -------------------------------------------------------
         let heading_apps = line(apps_page, "Your apps", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);

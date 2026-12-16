@@ -52,6 +52,7 @@ red before the mistake ships.
 | `droiddock-native` | the stub backend | stub, tested |
 | `droiddock-dex` | the preserved from-zero DEX runtime | kept, not wired in, see its STATUS.md |
 | `droiddock-store` | F-Droid's index, the SHA-256 check, and the download over WinHTTP | real, tested |
+| `droiddock-scene` | what the window shows: lines, buttons, fields, tables, and which page each belongs to, with no Windows in it | real, tested |
 | `droiddock-app` | the window, and the per-app window | builds, never run |
 
 `droiddock-dex` is its own crate for a reason: it is a research artifact, it has its own limits
@@ -134,18 +135,28 @@ tests in `droiddock-layout`, and they run on Linux with no display.
 
 ## The window
 
-Stock Win32 controls through `native-windows-gui`. The layout, the wording and the order of every
-control follow `app/MainWindow.xaml`, the drawing the owner approved. The palette does not: those
-controls take the Windows theme, and a dark rail with dark buttons needs owner-draw painting,
-which this crate does not expose. The two list views are painted in the drawing's colours because
-that control does support it.
+The window draws everything itself: the text, the buttons, the fields, the tables, the sidebar and
+the footer strip. Nothing on it is a stock control. That is not a preference. A stock label paints
+its own background, an edit control paints itself white whatever the app asks for, and a themed
+button takes the Windows theme, and the drawing the owner approved is dark with one accent.
 
-The palette lives in `crates/droiddock-app/src/theme.rs`, and it is applied the way Win32 allows
-without replacing a single control: the window procedure is wrapped for the page, the text colour
-and the list rows, and every child gets a small procedure of its own that paints its background in
-the palette's colour and then lets the control draw itself. Buttons are painted there too, so they
-can be rounded and take the accent. Behaviour is unchanged: the same clicks arrive, the same keys
-are typed, every control keeps its own font.
+What is on screen lives in `droiddock-scene`, which holds no Windows types: the lines, the buttons,
+the fields and the tables, the page each belongs to, and the little state a click or a key changes.
+`crates/droiddock-app/src/theme.rs` is the only thing that draws it and the only thing that turns a
+mouse or a key into a change. The window procedure is wrapped once and handles painting, hover,
+clicks, typing and the wheel; a fault in there is caught and written down rather than left to end
+the process with the last frame still on screen.
+
+A page switch is one call. `show_page(n)` walks four lists and shows what belongs to the page plus
+what belongs to every page, and the sidebar highlight is worked out from the page that is showing
+rather than stored somewhere else. That question - "after clicking Store, are the Store page's
+buttons on screen, and is Start Android still there?" - is a unit test in `droiddock-scene`, which
+is why that crate has no Windows in it. The window answered it wrongly twice while the answer lived
+only in a screenshot.
+
+Every click, key, page switch and frame is written to `RunAPKPC-trace.log` beside the exe, with the
+count of what was drawn, once before each frame and once after. A window that stops painting and a
+window that stops listening look identical in a screenshot; the trace tells them apart.
 
 `egui`/`eframe` was the first choice and was abandoned: it does not cross-build for Windows from
 this machine (`dlltool: Permission denied` out of `parking_lot_core`). `native-windows-gui` builds
@@ -153,10 +164,15 @@ to a single small executable and gives the native look the drawing asks for.
 
 ## What has actually been run
 
-Nothing in this directory has ever been executed on Windows. There is no Windows machine and no
-Wine here. Everything claimed about the window is a build-time fact: it compiles for
-`x86_64-pc-windows-gnu`, it links statically, and the result is a PE32+ GUI-subsystem executable.
-The first person to double-click it will be the first person to see it.
+The owner has opened it under Wine 11 on Linux with Xvfb, and screenshotted it: the process starts,
+the window is created, the sidebar and the five pages draw, the apps table draws, the footer shows
+its four facts, and the error log carries the preflight sentences. Wine is not Windows.
+
+Nothing here has been executed on Windows. No QEMU boot has been started by this window, the
+per-app window has never shown a frame, the Store has never downloaded an APK, no adb call has run
+against a real device, and the helper APK has never run in a guest. Everything else claimed about
+the window is a build-time fact: it compiles for `x86_64-pc-windows-gnu`, it links statically, and
+the result is a PE32+ GUI-subsystem executable.
 
 The same goes for the boot path: the order of events and every sentence are tested, but no QEMU
 process has ever been started by this code, because there is nothing here that can run one. The

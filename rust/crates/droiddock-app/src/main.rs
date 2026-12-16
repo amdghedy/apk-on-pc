@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 mod jobs;
 mod theme;
+mod trace;
 mod ui;
 mod viewer;
 
@@ -133,8 +134,13 @@ fn run() {
                     nwg::Event::OnNotice => {
                         // A drawn button was clicked, or a download finished.
                         if let Some(clicked) = crate::theme::take_click() {
+                            trace::line(&format!("click reported: button {clicked}"));
                             dock.on_click(clicked);
+                            if droiddock_scene::take_poisoned() {
+                                trace::problem("the window's scene had to be recovered after a panic");
+                            }
                         } else {
+                            trace::line("a background job finished");
                             dock.finish_job();
                         }
                     }
@@ -149,17 +155,17 @@ fn run() {
     };
 
     theme::apply(&dock.borrow().window);
+    trace::line(&format!(
+        "Run APKPC {} started from {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::current_exe()
+            .map(|exe| exe.display().to_string())
+            .unwrap_or_else(|_| String::from("an unknown folder"))
+    ));
     dock.borrow().refresh_all();
+    trace::line("first page is up; waiting for a click");
     nwg::dispatch_thread_events();
     nwg::unbind_event_handler(&handler);
-}
-
-/// Turn a set of controls on or off together. The controls have different types, so this has to
-/// expand to one call each.
-macro_rules! show {
-    ($visible:expr, $($control:expr),* $(,)?) => {
-        $( crate::theme::set_visible($control, $visible); )*
-    };
 }
 
 impl Dock {
@@ -663,23 +669,6 @@ impl Dock {
     /// Show one page and mark the active nav entry. Stock buttons cannot change colour, so the
     /// active page carries a marker instead.
     pub fn show(&self, view: View) {
-        let apps = view == View::Apps;
-        let store = view == View::Store;
-        let settings = view == View::Settings;
-        let updates = view == View::Updates;
-        let about = view == View::About;
-
-        for (button, active) in [
-            (self.nav_apps, apps),
-            (self.nav_store, store),
-            (self.nav_settings, settings),
-            (self.nav_updates, updates),
-            (self.nav_about, about),
-        ] {
-            crate::theme::set_active(button, active);
-        }
-
-        // The drawn text knows which page it belongs to; only the real controls are switched here.
         let page = match view {
             View::Apps => 0u8,
             View::Store => 1,
@@ -687,26 +676,11 @@ impl Dock {
             View::Updates => 3,
             View::About => 4,
         };
+        // One call. The scene shows everything that belongs to this page - its text, its buttons,
+        // its fields and its table - and lights the matching sidebar entry. There is no second list
+        // of controls to keep in step, which is what went wrong twice: the page changed and the
+        // things on it did not.
         crate::theme::show_page(page);
-
-        show!(
-            apps,
-            self.apps_list,
-            self.btn_add_apk,
-            self.btn_open_app,
-            self.btn_own_window
-        );
-        show!(
-            store,
-            self.txt_store_search,
-            self.btn_store_search,
-            self.btn_store_import,
-            self.store_list,
-            self.btn_store_install
-        );
-        show!(settings, self.btn_save_settings, self.txt_memory, self.txt_cores, self.txt_port);
-        show!(updates, self.btn_check_engine);
-        show!(about, self.btn_repo);
     }
 }
 

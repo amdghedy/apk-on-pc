@@ -15,4 +15,5 @@ droiddock-layout = { path = "../droiddock-layout" }
 droiddock-backends = { path = "../droiddock-backends" }
 droiddock-stream = { path = "../droiddock-stream" }
 droiddock-store = { path = "../droiddock-store" }
+droiddock-scene = { path = "../droiddock-scene" }
 native-windows-gui = "1"

@@ -1,17 +1,19 @@
-//! The window's own painting: the dark palette, the text, and the buttons.
+//! The window's own painting: the dark palette, the text, the buttons, the fields and the tables.
 //!
-//! Stock Win32 labels cannot be relied on for this. A label paints its own rectangle in the system
-//! colour, and asking it for a background leaves white strips where the text is shorter than the
-//! box. So the text is drawn here, on the window itself, in one place where the colour, the size and
-//! the position are decided together. Buttons stay real buttons, because they must keep their
-//! keyboard behaviour, and are drawn owner-draw through `WM_DRAWITEM`.
+//! Stock Win32 controls cannot be relied on for this. A label paints its own rectangle in the
+//! system colour, an edit control paints itself white whatever the app asks for, and a button
+//! draws in the visual-style theme. So everything is drawn here, on the window itself, in one place
+//! where the colour, the size and the position are decided together.
 //!
-//! The only controls left in the window are the two list views, the settings fields and the
-//! buttons: everything with behaviour that would be a mistake to reimplement.
+//! What is on screen lives in `droiddock_scene`, which knows nothing about Windows. This file is
+//! the only thing that draws it, and the only thing that turns a mouse or a key into a change.
 
+use droiddock_scene::{self as scene, Scene};
 use native_windows_gui as nwg;
-use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+
+pub use droiddock_scene::{Role, Style, EVERY};
 
 /// The page.
 pub const PAPER: [u8; 3] = [20, 24, 33];
@@ -34,241 +36,59 @@ pub const ACCENT: [u8; 3] = [96, 140, 255];
 /// Text on the accent.
 pub const ON_ACCENT: [u8; 3] = [12, 16, 24];
 
-/// A piece of text, and how it should look.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Style {
-    /// A page title.
-    Title,
-    /// Ordinary text.
-    Body,
-    /// A quiet line: the note under a title, a footer fact.
-    Quiet,
-    /// A quiet line that wraps, for the About page.
-    Paragraph,
-    /// The brand in the sidebar.
-    Brand,
-}
-
-impl Style {
-    fn pixels(self) -> i32 {
-        match self {
-            Style::Title => 26,
-            Style::Brand => 22,
-            Style::Body => 15,
-            Style::Quiet => 13,
-            Style::Paragraph => 15,
-        }
-    }
-
-    fn weight(self) -> i32 {
-        match self {
-            Style::Title | Style::Brand => 700,
-            Style::Body | Style::Paragraph => 400,
-            Style::Quiet => 500,
-        }
-    }
-
-    fn colour(self) -> [u8; 3] {
-        match self {
-            Style::Title | Style::Brand | Style::Body | Style::Paragraph => INK,
-            Style::Quiet => MUTED,
-        }
-    }
-
-    fn flags(self) -> u32 {
-        match self {
-            Style::Paragraph => DT_WORDBREAK | DT_LEFT | DT_TOP,
-            _ => DT_LEFT | DT_TOP | DT_SINGLELINE,
-        }
+fn pixels(style: Style) -> i32 {
+    match style {
+        Style::Title => 26,
+        Style::Brand => 22,
+        Style::Body => 15,
+        Style::Quiet => 13,
+        Style::Paragraph => 15,
     }
 }
 
-/// One line of text the window draws.
-struct Line {
-    id: u32,
-    page: u8,
-    rect: Rect,
-    text: String,
-    style: Style,
-    visible: bool,
+fn weight(style: Style) -> i32 {
+    match style {
+        Style::Title | Style::Brand => 700,
+        Style::Body | Style::Paragraph => 400,
+        Style::Quiet => 500,
+    }
 }
 
-/// One button the window draws. It has no window of its own: the window's own mouse messages decide
-/// when it is hovered, pressed and clicked, which is the only way to be sure of the drawing.
-struct ButtonItem {
-    id: u32,
-    #[allow(dead_code)]
-    page: u8,
-    rect: Rect,
-    label: String,
-    role: Role,
-    active: bool,
-    visible: bool,
-    hover: bool,
-    pressed: bool,
+fn ink_of(style: Style) -> [u8; 3] {
+    match style {
+        Style::Quiet => MUTED,
+        _ => INK,
+    }
 }
 
-/// One text field the window draws. Windows paints an edit control in the system colours whatever
-/// the app asks for, so the field, its caret and its typing are all handled here. What a person gets
-/// is what a field needs: click to focus, type, backspace, and Enter to run the page's action.
-struct FieldItem {
-    id: u32,
-    #[allow(dead_code)]
-    page: u8,
-    rect: Rect,
-    value: String,
-    numeric: bool,
-    focused: bool,
-    visible: bool,
-    /// The button Enter should press while this field has focus, if any.
-    action: Option<u32>,
+fn flags(style: Style) -> u32 {
+    match style {
+        Style::Paragraph => DT_WORDBREAK | DT_LEFT | DT_TOP,
+        _ => DT_LEFT | DT_TOP | DT_SINGLELINE,
+    }
 }
 
-/// One table the window draws: a header, rows, a selection and a scroll offset.
-struct TableItem {
-    id: u32,
-    #[allow(dead_code)]
-    page: u8,
-    rect: Rect,
-    columns: Vec<(String, i32)>,
-    rows: Vec<Vec<String>>,
-    selected: Option<usize>,
-    scroll: usize,
-    visible: bool,
-}
-
-static BUTTONS: Mutex<Option<Vec<ButtonItem>>> = Mutex::new(None);
-static FIELDS: Mutex<Option<Vec<FieldItem>>> = Mutex::new(None);
-static TABLES: Mutex<Option<Vec<TableItem>>> = Mutex::new(None);
-static CLICKS: Mutex<Option<Vec<u32>>> = Mutex::new(None);
-static HOVER: AtomicU32 = AtomicU32::new(0);
-static PRESSING: AtomicU32 = AtomicU32::new(0);
-
-/// The page a line belongs to. `EVERY` means it is always shown.
-pub const EVERY: u8 = 255;
-
-static LINES: Mutex<Option<Vec<Line>>> = Mutex::new(None);
-static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+// ---- the scene, as the rest of the window sees it -------------------------------------------
 
 /// Put a line of text on the window. The returned id is how it is changed later.
 pub fn text(page: u8, rect: (i32, i32, i32, i32), body: &str, style: Style) -> u32 {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let line = Line {
-        id,
-        page,
-        rect: Rect {
-            left: rect.0,
-            top: rect.1,
-            right: rect.0 + rect.2,
-            bottom: rect.1 + rect.3,
-        },
-        text: body.to_string(),
-        style,
-        visible: page == EVERY,
-    };
-    if let Ok(mut held) = LINES.lock() {
-        held.get_or_insert_with(Vec::new).push(line);
-    }
+    let id = scene::lock().text(page, to_rect(rect), body, style);
+    repaint();
     id
-}
-
-pub fn set_text(id: u32, body: &str) {
-    if let Ok(mut held) = LINES.lock() {
-        if let Some(line) = held.as_mut().and_then(|lines| lines.iter_mut().find(|l| l.id == id)) {
-            line.text = body.to_string();
-        }
-    }
-    repaint();
-}
-
-/// Show or hide anything the window draws: a line, a button or a table.
-pub fn set_visible(id: u32, visible: bool) {
-    let mut found = false;
-    if let Ok(mut held) = LINES.lock() {
-        if let Some(line) = held.as_mut().and_then(|list| list.iter_mut().find(|l| l.id == id)) {
-            line.visible = visible;
-            found = true;
-        }
-    }
-    if !found {
-        if let Ok(mut held) = BUTTONS.lock() {
-            if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
-                item.visible = visible;
-                found = true;
-            }
-        }
-    }
-    if !found {
-        if let Ok(mut held) = TABLES.lock() {
-            if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
-                item.visible = visible;
-                found = true;
-            }
-        }
-    }
-    if !found {
-        if let Ok(mut held) = FIELDS.lock() {
-            if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.id == id)) {
-                item.visible = visible;
-            }
-        }
-    }
-    repaint();
-}
-
-/// Show one page's text and hide the rest.
-pub fn show_page(page: u8) {
-    if let Ok(mut held) = LINES.lock() {
-        if let Some(lines) = held.as_mut() {
-            for line in lines.iter_mut() {
-                line.visible = line.page == page || line.page == EVERY;
-            }
-        }
-    }
-    repaint();
 }
 
 /// Put a button on the window. The returned id is how it is changed and how a click is reported.
 pub fn button(page: u8, rect: (i32, i32, i32, i32), label: &str, role: Role) -> u32 {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let item = ButtonItem {
-        id,
-        page,
-        rect: Rect {
-            left: rect.0,
-            top: rect.1,
-            right: rect.0 + rect.2,
-            bottom: rect.1 + rect.3,
-        },
-        label: label.to_string(),
-        role,
-        active: false,
-        visible: page == EVERY,
-        hover: false,
-        pressed: false,
-    };
-    if let Ok(mut held) = BUTTONS.lock() {
-        held.get_or_insert_with(Vec::new).push(item);
-    }
+    let id = scene::lock().button(page, to_rect(rect), label, role);
+    repaint();
     id
 }
 
-pub fn set_label(id: u32, label: &str) {
-    if let Ok(mut held) = BUTTONS.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
-            item.label = label.to_string();
-        }
-    }
+/// A sidebar entry: on every page, lit when its page is the one showing.
+pub fn nav(page: u8, rect: (i32, i32, i32, i32), label: &str) -> u32 {
+    let id = scene::lock().nav(page, to_rect(rect), label);
     repaint();
-}
-
-pub fn set_active(id: u32, active: bool) {
-    if let Ok(mut held) = BUTTONS.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
-            item.active = active;
-        }
-    }
-    repaint();
+    id
 }
 
 /// Put a text field on the window.
@@ -279,104 +99,79 @@ pub fn field(
     numeric: bool,
     action: Option<u32>,
 ) -> u32 {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let item = FieldItem {
-        id,
-        page,
-        rect: Rect {
-            left: rect.0,
-            top: rect.1,
-            right: rect.0 + rect.2,
-            bottom: rect.1 + rect.3,
-        },
-        value: value.to_string(),
-        numeric,
-        focused: false,
-        visible: page == EVERY,
-        action,
-    };
-    if let Ok(mut held) = FIELDS.lock() {
-        held.get_or_insert_with(Vec::new).push(item);
-    }
-    id
-}
-
-pub fn field_value(id: u32) -> String {
-    FIELDS
-        .lock()
-        .ok()
-        .and_then(|held| {
-            held.as_ref().and_then(|list| list.iter().find(|f| f.id == id).map(|f| f.value.clone()))
-        })
-        .unwrap_or_default()
-}
-
-pub fn set_field_value(id: u32, value: &str) {
-    if let Ok(mut held) = FIELDS.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.id == id)) {
-            item.value = value.to_string();
-        }
-    }
+    let id = scene::lock().field(page, to_rect(rect), value, numeric, action);
     repaint();
+    id
 }
 
 /// Put a table on the window. Columns are a caption and a width.
 pub fn table(page: u8, rect: (i32, i32, i32, i32), columns: &[(&str, i32)]) -> u32 {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let item = TableItem {
-        id,
-        page,
-        rect: Rect {
-            left: rect.0,
-            top: rect.1,
-            right: rect.0 + rect.2,
-            bottom: rect.1 + rect.3,
-        },
-        columns: columns.iter().map(|(name, width)| (name.to_string(), *width)).collect(),
-        rows: Vec::new(),
-        selected: None,
-        scroll: 0,
-        visible: page == EVERY,
-    };
-    if let Ok(mut held) = TABLES.lock() {
-        held.get_or_insert_with(Vec::new).push(item);
-    }
+    let id = scene::lock().table(page, to_rect(rect), columns);
+    repaint();
     id
 }
 
-pub fn set_rows(id: u32, rows: Vec<Vec<String>>) {
-    if let Ok(mut held) = TABLES.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
-            item.rows = rows;
-            item.selected = None;
-            item.scroll = 0;
-        }
-    }
+pub fn set_text(id: u32, body: &str) {
+    scene::lock().set_text(id, body);
     repaint();
 }
 
+pub fn set_label(id: u32, label: &str) {
+    scene::lock().set_label(id, label);
+    repaint();
+}
+
+pub fn set_rows(id: u32, rows: Vec<Vec<String>>) {
+    scene::lock().set_rows(id, rows);
+    repaint();
+}
+
+pub fn set_field_value(id: u32, value: &str) {
+    scene::lock().set_field_value(id, value);
+    repaint();
+}
+
+pub fn field_value(id: u32) -> String {
+    scene::lock().field_value(id)
+}
+
 pub fn selected(id: u32) -> Option<usize> {
-    TABLES.lock().ok().and_then(|held| {
-        held.as_ref()
-            .and_then(|list| list.iter().find(|t| t.id == id).and_then(|t| t.selected))
-    })
+    scene::lock().selected(id)
+}
+
+/// Show one page. One call, because the scene switches every kind of thing it holds: a page's
+/// buttons, its fields, its tables and its text all arrive together or not at all.
+pub fn show_page(page: u8) {
+    let mut held = scene::lock();
+    held.show_page(page);
+    let (lines, buttons, fields, tables) = held.counts();
+    drop(held);
+    crate::trace::line(&format!(
+        "page {page} shown: {lines} lines, {buttons} buttons, {fields} fields, {tables} tables"
+    ));
+    repaint();
 }
 
 /// A click on a drawn button, once.
 pub fn take_click() -> Option<u32> {
-    CLICKS.lock().ok().and_then(|mut held| held.as_mut().and_then(|list| list.pop()))
+    scene::lock().take_click()
 }
 
-/// What a button is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// An ordinary button.
-    Quiet,
-    /// The one primary action on the page.
-    Primary,
-    /// A page in the sidebar.
-    Nav,
+fn to_rect(rect: (i32, i32, i32, i32)) -> scene::Rect {
+    scene::Rect::new(rect.0, rect.1, rect.2, rect.3)
 }
+
+/// The scene's rectangle as the Win32 one. Same four numbers in the same order.
+fn win(rect: scene::Rect) -> Rect {
+    Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
+// ---- Win32 -----------------------------------------------------------------------------------
 
 type Hwnd = *mut core::ffi::c_void;
 type Hdc = *mut core::ffi::c_void;
@@ -384,7 +179,7 @@ type Hbrush = *mut core::ffi::c_void;
 type Hpen = *mut core::ffi::c_void;
 type Hfont = *mut core::ffi::c_void;
 type Lresult = isize;
-type WndProc = extern "system" fn(Hwnd, u32, usize, isize) -> Lresult;
+type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> Lresult;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -394,7 +189,6 @@ struct Rect {
     right: i32,
     bottom: i32,
 }
-
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -499,9 +293,9 @@ fn brush(rgb: [u8; 3]) -> Hbrush {
 }
 
 /// One font per size and weight, made once.
-fn font(pixels: i32, weight: i32) -> Hfont {
+fn font(size: i32, weight: i32) -> Hfont {
     static SLOTS: Mutex<Option<Vec<((i32, i32), usize)>>> = Mutex::new(None);
-    let key = (pixels, weight);
+    let key = (size, weight);
     if let Ok(mut held) = SLOTS.lock() {
         let list = held.get_or_insert_with(Vec::new);
         if let Some((_, found)) = list.iter().find(|(k, _)| *k == key) {
@@ -510,7 +304,7 @@ fn font(pixels: i32, weight: i32) -> Hfont {
         let face: Vec<u16> = "Segoe UI".encode_utf16().chain(std::iter::once(0)).collect();
         let made = unsafe {
             CreateFontW(
-                -pixels, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
+                -size, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
                 face.as_ptr(),
             )
         };
@@ -531,6 +325,7 @@ pub fn set_click_sink(sender: nwg::NoticeSender) {
 
 static TOP: AtomicUsize = AtomicUsize::new(0);
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
+static FRAME: AtomicU64 = AtomicU64::new(0);
 
 /// Put the painting on a window. Call once, after the controls exist.
 pub fn apply(window: &nwg::Window) {
@@ -540,6 +335,7 @@ pub fn apply(window: &nwg::Window) {
     let entry = paint as *const ();
     let previous = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, entry as usize as isize) };
     PREVIOUS.store(previous, Ordering::Relaxed);
+    crate::trace::line("window procedure wrapped: painting and input are handled here");
     repaint();
 }
 
@@ -552,6 +348,15 @@ fn repaint() {
         InvalidateRect(hwnd, std::ptr::null(), 0);
     }
 }
+
+fn send_click(id: u32) {
+    scene::lock().push_click(id);
+    if let Some(sink) = SINK.lock().ok().and_then(|held| held.clone()) {
+        sink.notice();
+    }
+}
+
+// ---- painting ---------------------------------------------------------------------------------
 
 /// The page, the sidebar, the footer strip and the two hairlines between them.
 fn paint_surfaces(dc: Hdc, client: Rect) {
@@ -588,21 +393,19 @@ fn paint_surfaces(dc: Hdc, client: Rect) {
     }
 }
 
-fn paint_lines(dc: Hdc) {
-    let Ok(held) = LINES.lock() else { return };
-    let Some(lines) = held.as_ref() else { return };
+fn paint_lines(dc: Hdc, held: &Scene) {
     unsafe {
         SetBkMode(dc, TRANSPARENT);
-        for line in lines.iter().filter(|line| line.visible) {
+        for line in held.lines.iter().filter(|line| line.visible) {
             if line.text.is_empty() {
                 continue;
             }
-            SelectObject(dc, font(line.style.pixels(), line.style.weight()));
-            SetTextColor(dc, colour(line.style.colour()));
+            SelectObject(dc, font(pixels(line.style), weight(line.style)));
+            SetTextColor(dc, colour(ink_of(line.style)));
             let shown: Vec<u16> = line.text.encode_utf16().collect();
-            let mut area = line.rect;
+            let mut area = win(line.rect);
             area.right = area.right.max(area.left + 1);
-            DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, line.style.flags());
+            DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, flags(line.style));
         }
     }
 }
@@ -622,7 +425,7 @@ fn radius(height: i32) -> i32 {
     (height / 4).clamp(6, 12)
 }
 
-fn draw_button(dc: Hdc, item: &ButtonItem) {
+fn draw_button(dc: Hdc, item: &scene::Button) {
     let (body, ink, border) = match item.role {
         Role::Primary => {
             let shade = if item.pressed { [76, 116, 224] } else { ACCENT };
@@ -635,13 +438,22 @@ fn draw_button(dc: Hdc, item: &ButtonItem) {
         Role::Quiet if item.hover => ([44, 53, 68], INK, EDGE),
         Role::Quiet => (SURFACE, INK, EDGE),
     };
+    let area = win(item.rect);
     unsafe {
-        FillRect(dc, &item.rect, brush(behind(item.rect.left, item.rect.top)));
-        let corner = radius(item.rect.bottom - item.rect.top);
+        FillRect(dc, &area, brush(behind(item.rect.left, item.rect.top)));
+        let corner = radius(item.rect.height());
         let pen = CreatePen(0, 1, colour(border));
         let old_pen = SelectObject(dc, pen);
         let old_brush = SelectObject(dc, brush(body));
-        RoundRect(dc, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
+        RoundRect(
+            dc,
+            item.rect.left,
+            item.rect.top,
+            item.rect.right,
+            item.rect.bottom,
+            corner,
+            corner,
+        );
         SelectObject(dc, old_brush);
         SelectObject(dc, old_pen);
         DeleteObject(pen);
@@ -679,53 +491,60 @@ fn draw_button(dc: Hdc, item: &ButtonItem) {
 const HEADER_HEIGHT: i32 = 34;
 const ROW_HEIGHT: i32 = 30;
 
-fn draw_table(dc: Hdc, item: &TableItem) {
+fn draw_table(dc: Hdc, item: &scene::Table) {
+    let area = win(item.rect);
     unsafe {
         // A hairline border, so an empty table still reads as a table rather than as a gap.
-        FillRect(dc, &item.rect, brush(EDGE));
+        FillRect(dc, &area, brush(EDGE));
         let inside = Rect {
-            left: item.rect.left + 1,
-            top: item.rect.top + 1,
-            right: item.rect.right - 1,
-            bottom: item.rect.bottom - 1,
+            left: area.left + 1,
+            top: area.top + 1,
+            right: area.right - 1,
+            bottom: area.bottom - 1,
         };
         FillRect(dc, &inside, brush(PAPER));
         let header = Rect {
-            left: item.rect.left,
-            top: item.rect.top,
-            right: item.rect.right,
-            bottom: item.rect.top + HEADER_HEIGHT,
+            left: area.left,
+            top: area.top,
+            right: area.right,
+            bottom: area.top + HEADER_HEIGHT,
         };
         FillRect(dc, &header, brush(PANEL));
         let body = Rect {
-            left: item.rect.left + 1,
+            left: area.left + 1,
             top: header.bottom,
-            right: item.rect.right - 1,
-            bottom: item.rect.bottom - 1,
+            right: area.right - 1,
+            bottom: area.bottom - 1,
         };
         FillRect(dc, &body, brush(PAPER));
 
         SetBkMode(dc, TRANSPARENT);
 
         // The column captions.
-        let mut x = item.rect.left + 12;
+        let mut x = area.left + 12;
         SelectObject(dc, font(12, 600));
         SetTextColor(dc, colour(MUTED));
         for (name, width) in &item.columns {
             let shown: Vec<u16> = name.encode_utf16().collect();
             let mut area = Rect {
                 left: x,
-                top: item.rect.top,
+                top: area.top,
                 right: x + width - 12,
                 bottom: header.bottom,
             };
-            DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            DrawTextW(
+                dc,
+                shown.as_ptr(),
+                shown.len() as i32,
+                &mut area,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
             x += width;
         }
         let rule = Rect {
-            left: item.rect.left,
+            left: area.left,
             top: header.bottom - 1,
-            right: item.rect.right,
+            right: area.right,
             bottom: header.bottom,
         };
         FillRect(dc, &rule, brush(EDGE));
@@ -735,28 +554,45 @@ fn draw_table(dc: Hdc, item: &TableItem) {
         for (offset, row) in item.rows.iter().skip(item.scroll).take(room.max(0) as usize).enumerate() {
             let index = item.scroll + offset;
             let top = body.top + offset as i32 * ROW_HEIGHT;
-            let band = Rect { left: item.rect.left, top, right: item.rect.right, bottom: top + ROW_HEIGHT };
+            let band = Rect {
+                left: area.left,
+                top,
+                right: area.right,
+                bottom: top + ROW_HEIGHT,
+            };
             if item.selected == Some(index) {
                 FillRect(dc, &band, brush(ACTIVE));
             }
-            let mut x = item.rect.left + 12;
+            let mut x = area.left + 12;
             SelectObject(dc, font(14, 400));
             SetTextColor(dc, colour(INK));
             for (column, (_, width)) in item.columns.iter().enumerate() {
                 let cell = row.get(column).map(String::as_str).unwrap_or("");
                 let shown: Vec<u16> = cell.encode_utf16().collect();
-                let mut area = Rect { left: x, top, right: x + width - 12, bottom: top + ROW_HEIGHT };
-                DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                let mut cell_area = Rect {
+                    left: x,
+                    top,
+                    right: x + width - 12,
+                    bottom: top + ROW_HEIGHT,
+                };
+                DrawTextW(
+                    dc,
+                    shown.as_ptr(),
+                    shown.len() as i32,
+                    &mut cell_area,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
                 x += width;
             }
         }
     }
 }
 
-fn draw_field(dc: Hdc, item: &FieldItem) {
+fn draw_field(dc: Hdc, item: &scene::Field) {
+    let area = win(item.rect);
     unsafe {
-        FillRect(dc, &item.rect, brush(behind(item.rect.left, item.rect.top)));
-        let corner = radius(item.rect.bottom - item.rect.top);
+        FillRect(dc, &area, brush(behind(item.rect.left, item.rect.top)));
+        let corner = radius(item.rect.height());
         let border = if item.focused { ACCENT } else { EDGE };
         let pen = CreatePen(0, 1, colour(border));
         let old_pen = SelectObject(dc, pen);
@@ -792,8 +628,8 @@ fn draw_field(dc: Hdc, item: &FieldItem) {
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         if item.focused {
-            // A caret at the end of what has been typed. It does not blink: it says the field is the
-            // one that will take the next key.
+            // A caret after what has been typed. It does not blink: it says the field is the one
+            // that will take the next key.
             let caret = Rect {
                 left: item.rect.left + 11 + width,
                 top: item.rect.top + 7,
@@ -805,27 +641,18 @@ fn draw_field(dc: Hdc, item: &FieldItem) {
     }
 }
 
-fn paint_fields(dc: Hdc) {
-    let Ok(held) = FIELDS.lock() else { return };
-    let Some(items) = held.as_ref() else { return };
-    for item in items.iter().filter(|item| item.visible) {
+/// One frame. Everything is read from one borrow of the scene, so a frame cannot show half a page.
+fn paint_frame(dc: Hdc, client: Rect, held: &Scene) {
+    paint_surfaces(dc, client);
+    for item in held.tables.iter().filter(|item| item.visible) {
+        draw_table(dc, item);
+    }
+    paint_lines(dc, held);
+    for item in held.fields.iter().filter(|item| item.visible) {
         draw_field(dc, item);
     }
-}
-
-fn paint_buttons(dc: Hdc) {
-    let Ok(held) = BUTTONS.lock() else { return };
-    let Some(items) = held.as_ref() else { return };
-    for item in items.iter().filter(|item| item.visible) {
+    for item in held.buttons.iter().filter(|item| item.visible) {
         draw_button(dc, item);
-    }
-}
-
-fn paint_tables(dc: Hdc) {
-    let Ok(held) = TABLES.lock() else { return };
-    let Some(items) = held.as_ref() else { return };
-    for item in items.iter().filter(|item| item.visible) {
-        draw_table(dc, item);
     }
 }
 
@@ -838,94 +665,28 @@ fn cursor(hwnd: Hwnd) -> (i32, i32) {
     (point.x, point.y)
 }
 
-fn button_at(x: i32, y: i32) -> Option<u32> {
-    let held = BUTTONS.lock().ok()?;
-    let items = held.as_ref()?;
-    items
-        .iter()
-        .filter(|item| item.visible)
-        .find(|item| x >= item.rect.left && x < item.rect.right && y >= item.rect.top && y < item.rect.bottom)
-        .map(|item| item.id)
-}
-
-fn field_at(x: i32, y: i32) -> Option<u32> {
-    let held = FIELDS.lock().ok()?;
-    let items = held.as_ref()?;
-    items
-        .iter()
-        .filter(|item| item.visible)
-        .find(|item| x >= item.rect.left && x < item.rect.right && y >= item.rect.top && y < item.rect.bottom)
-        .map(|item| item.id)
-}
-
-fn focus_field(id: u32) {
-    if let Ok(mut held) = FIELDS.lock() {
-        if let Some(items) = held.as_mut() {
-            for item in items.iter_mut() {
-                item.focused = item.id == id && id != 0;
-            }
-        }
-    }
-    repaint();
-}
-
-
-fn type_into_focused(character: char) -> bool {
-    let mut took = false;
-    if let Ok(mut held) = FIELDS.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.focused)) {
-            let allowed = if item.numeric { character.is_ascii_digit() } else { !character.is_control() };
-            if allowed && item.value.chars().count() < 120 {
-                item.value.push(character);
-                took = true;
-            }
-        }
-    }
-    if took {
-        repaint();
-    }
-    took
-}
-
-fn backspace_focused() -> bool {
-    let mut took = false;
-    if let Ok(mut held) = FIELDS.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.focused)) {
-            if item.value.pop().is_some() {
-                took = true;
-            }
-        }
-    }
-    if took {
-        repaint();
-    }
-    took
-}
-
-fn table_at(x: i32, y: i32) -> Option<u32> {
-    let held = TABLES.lock().ok()?;
-    let items = held.as_ref()?;
-    items
-        .iter()
-        .filter(|item| item.visible)
-        .find(|item| x >= item.rect.left && x < item.rect.right && y >= item.rect.top && y < item.rect.bottom)
-        .map(|item| item.id)
-}
-
-fn set_button_state(id: u32, hover: Option<bool>, pressed: Option<bool>) {
-    if let Ok(mut held) = BUTTONS.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
-            if let Some(value) = hover {
-                item.hover = value;
-            }
-            if let Some(value) = pressed {
-                item.pressed = value;
-            }
-        }
-    }
-}
+// ---- the window procedure ----------------------------------------------------------------------
 
 extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
+    // A panic here used to be the end of the window: this is called from C, so unwinding out of it
+    // aborts the process and the last frame stays on screen looking like a frozen window. Catching
+    // it writes the reason to the trace and to the error log, and the window keeps going.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| window_proc(hwnd, msg, w, l))) {
+        Ok(result) => result,
+        Err(payload) => {
+            let what = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| String::from("unknown panic"));
+            crate::trace::line(&format!("panicked while handling message {msg:#06x}: {what}"));
+            crate::trace::problem(&format!("Run APKPC caught a fault while drawing message {msg:#06x}: {what}"));
+            0
+        }
+    }
+}
+
+fn window_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
     let held = PREVIOUS.load(Ordering::Relaxed);
     let previous: WndProc = if held == 0 {
         unsafe { core::mem::transmute(DefWindowProcW as *const ()) }
@@ -935,86 +696,113 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
     match msg {
         WM_ERASEBKGND => 1,
         WM_PAINT => {
+            let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
             let mut state = Paint::default();
             let dc = unsafe { BeginPaint(hwnd, &mut state) };
-            if !dc.is_null() {
-                let mut client = Rect::default();
-                unsafe { GetClientRect(hwnd, &mut client) };
-                paint_surfaces(dc, client);
-                paint_tables(dc);
-                paint_lines(dc);
-                paint_fields(dc);
-                paint_buttons(dc);
-                unsafe { EndPaint(hwnd, &state) };
+            if dc.is_null() {
+                crate::trace::line(&format!("paint {frame}: the window gave no drawing surface"));
+                return 0;
             }
+            let mut client = Rect::default();
+            unsafe { GetClientRect(hwnd, &mut client) };
+            let held = scene::lock();
+            let (lines, buttons, fields, tables) = held.counts();
+            // Written before the drawing and after it, so a frame that stops half way says so:
+            // the last line of the trace is then "drawing" with no "drawn" after it.
+            crate::trace::line(&format!(
+                "paint {frame} drawing: {lines} lines, {buttons} buttons, {fields} fields, {tables} tables"
+            ));
+            paint_frame(dc, client, &held);
+            drop(held);
+            unsafe { EndPaint(hwnd, &state) };
+            crate::trace::line(&format!("paint {frame} drawn"));
             0
         }
         WM_MOUSEMOVE => {
             let (x, y) = cursor(hwnd);
-            let found = button_at(x, y).unwrap_or(0);
-            if HOVER.swap(found, Ordering::Relaxed) != found {
-                if let Some(previous_id) = Some(HOVER.load(Ordering::Relaxed)).filter(|id| *id != 0) {
-                    let _ = previous_id;
-                }
+            let (found, moved) = {
+                let mut held = scene::lock();
+                let found = held.button_at(x, y).unwrap_or(0);
+                let moved = held.set_hover(found);
+                (found, moved)
+            };
+            if moved {
+                crate::trace::line(&format!("hover x={x} y={y} button={found}"));
                 repaint();
-            }
-            // Hover is a per-button flag, so set it on every button, not only the one under the
-            // cursor: a stale highlight on a button the cursor has left looks broken.
-            if let Ok(mut held) = BUTTONS.lock() {
-                if let Some(items) = held.as_mut() {
-                    for item in items.iter_mut() {
-                        item.hover = item.id == found;
-                    }
-                }
             }
             unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
         }
         WM_LBUTTONDOWN => {
             let (x, y) = cursor(hwnd);
-            let found = button_at(x, y).unwrap_or(0);
-            PRESSING.store(found, Ordering::Relaxed);
-            if found != 0 {
-                set_button_state(found, None, Some(true));
-                focus_field(0);
-                repaint();
-            } else if let Some(field) = field_at(x, y) {
-                focus_field(field);
-            } else if let Some(table) = table_at(x, y) {
-                focus_field(0);
-                select_row(table, x, y);
-            } else {
-                focus_field(0);
-            }
+            let (button, field, table) = {
+                let mut scene = scene::lock();
+                let button = scene.button_at(x, y);
+                let field = scene.field_at(x, y);
+                let table = scene.table_at(x, y);
+                match button {
+                    Some(id) => {
+                        scene.set_pressing(id);
+                        scene.focus(0);
+                    }
+                    None => match field {
+                        Some(id) => scene.focus(id),
+                        None => {
+                            scene.focus(0);
+                            if let Some(id) = table {
+                                scene.select_row(id, y, HEADER_HEIGHT, ROW_HEIGHT);
+                            }
+                        }
+                    },
+                }
+                (button, field, table)
+            };
+            crate::trace::line(&format!(
+                "mouse down x={x} y={y} button={button:?} field={field:?} table={table:?}"
+            ));
+            repaint();
             0
         }
         WM_LBUTTONUP => {
             let (x, y) = cursor(hwnd);
-            let pressed = PRESSING.swap(0, Ordering::Relaxed);
-            if pressed != 0 {
-                set_button_state(pressed, None, Some(false));
-                if button_at(x, y) == Some(pressed) {
-                    if let Ok(mut held) = CLICKS.lock() {
-                        held.get_or_insert_with(Vec::new).push(pressed);
-                    }
-                    if let Some(sink) = SINK.lock().ok().and_then(|held| held.clone()) {
-                        sink.notice();
-                    }
-                }
-                repaint();
+            let (pressed, hit) = {
+                let mut scene = scene::lock();
+                let pressed = scene.take_pressing();
+                let hit = if pressed != 0 && scene.button_at(x, y) == Some(pressed) {
+                    Some(pressed)
+                } else {
+                    None
+                };
+                (pressed, hit)
+            };
+            crate::trace::line(&format!(
+                "mouse up x={x} y={y} pressed={pressed} click={hit:?}"
+            ));
+            if let Some(id) = hit {
+                send_click(id);
             }
+            repaint();
             0
         }
         WM_MOUSEWHEEL => {
             let delta = ((w >> 16) as i16) as i32;
             let (x, y) = cursor(hwnd);
-            if let Some(id) = table_at(x, y) {
-                scroll_table(id, if delta < 0 { 3 } else { -3 });
-            }
+            let table = {
+                let mut scene = scene::lock();
+                let table = scene.table_at(x, y);
+                if let Some(id) = table {
+                    scene.scroll(id, if delta < 0 { 3 } else { -3 }, HEADER_HEIGHT, ROW_HEIGHT);
+                }
+                table
+            };
+            crate::trace::line(&format!("wheel x={x} y={y} table={table:?}"));
             0
         }
         WM_CHAR => {
             let character = char::from_u32(w as u32).unwrap_or('\0');
-            if type_into_focused(character) {
+            let took = scene::lock().type_char(character);
+            if took {
+                crate::trace::line(&format!("typed {character:?}"));
+                repaint();
                 return 0;
             }
             unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
@@ -1022,30 +810,28 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
         WM_KEYDOWN => {
             match w as u32 {
                 0x08 => {
-                    if backspace_focused() {
+                    if scene::lock().backspace() {
+                        crate::trace::line("backspace");
+                        repaint();
                         return 0;
                     }
                 }
                 0x0D => {
-                    let action = FIELDS.lock().ok().and_then(|held| {
-                        held.as_ref()
-                            .and_then(|list| list.iter().find(|f| f.focused).and_then(|f| f.action))
-                    });
+                    let action = scene::lock().focused_action();
                     if let Some(button) = action {
-                        if let Ok(mut held) = CLICKS.lock() {
-                            held.get_or_insert_with(Vec::new).push(button);
-                        }
-                        if let Some(sink) = SINK.lock().ok().and_then(|held| held.clone()) {
-                            sink.notice();
-                        }
+                        crate::trace::line(&format!("enter pressed button {button}"));
+                        send_click(button);
                         return 0;
                     }
                 }
                 0x1B => {
-                    focus_field(0);
+                    scene::lock().focus(0);
+                    repaint();
                     return 0;
                 }
-                _ => {}
+                other => {
+                    crate::trace::line(&format!("key {other:#04x}"));
+                }
             }
             unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
         }
@@ -1068,32 +854,4 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
         }
         _ => unsafe { CallWindowProcW(previous, hwnd, msg, w, l) },
     }
-}
-
-fn select_row(id: u32, _x: i32, y: i32) {
-    if let Ok(mut held) = TABLES.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
-            let top = item.rect.top + HEADER_HEIGHT;
-            if y < top {
-                return;
-            }
-            let index = item.scroll + ((y - top) / ROW_HEIGHT) as usize;
-            if index < item.rows.len() {
-                item.selected = Some(index);
-            }
-        }
-    }
-    repaint();
-}
-
-fn scroll_table(id: u32, by: i32) {
-    if let Ok(mut held) = TABLES.lock() {
-        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
-            let room = ((item.rect.bottom - item.rect.top - HEADER_HEIGHT) / ROW_HEIGHT).max(1) as usize;
-            let most = item.rows.len().saturating_sub(room);
-            let next = (item.scroll as i32 + by).clamp(0, most as i32);
-            item.scroll = next as usize;
-        }
-    }
-    repaint();
 }

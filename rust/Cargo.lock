@@ -112,6 +112,7 @@ dependencies = [
  "droiddock-backends",
  "droiddock-core",
  "droiddock-layout",
+ "droiddock-scene",
  "droiddock-store",
  "droiddock-stream",
  "native-windows-gui",
@@ -166,6 +167,10 @@ dependencies = [
  "droiddock-stream",
  "zip",
 ]
+
+[[package]]
+name = "droiddock-scene"
+version = "0.2.0"
 
 [[package]]
 name = "droiddock-store"
