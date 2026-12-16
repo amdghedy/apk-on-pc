@@ -64,7 +64,9 @@ fn ink_of(style: Style) -> [u8; 3] {
 fn flags(style: Style) -> u32 {
     match style {
         Style::Paragraph => DT_WORDBREAK | DT_LEFT | DT_TOP,
-        _ => DT_LEFT | DT_TOP | DT_SINGLELINE,
+        // A line that does not fit ends with an ellipsis. Nothing in this window may be cut
+        // mid-word: a sentence that stops without a mark reads as a fault, and it has been one.
+        _ => DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS,
     }
 }
 

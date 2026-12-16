@@ -430,7 +430,7 @@ impl Dock {
             CONTENT_X,
             74,
             CONTENT_W,
-            36,
+            40,
             crate::theme::Style::Paragraph,
         );
         let mut notification_lines = Vec::with_capacity(layout::NOTICE_COUNT);

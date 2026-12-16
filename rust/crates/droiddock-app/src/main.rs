@@ -336,6 +336,8 @@ impl Dock {
         if status.state == GuestState::Running {
             self.complained.set(false);
         }
+        // The Apps line depends on whether Android is running, so it follows the guest.
+        self.update_apps_note();
     }
 
     fn toggle_guest(&self) {
@@ -780,11 +782,22 @@ impl Dock {
             "{} installed",
             if files.is_empty() { 0 } else { files.len() }
         ));
-        if files.is_empty() {
-            crate::theme::set_text(self.txt_apps_note, 
-                "No APKs yet. Put one in the apks folder next to the exe, then reopen this window.",
-            );
-        }
+        self.update_apps_note();
+    }
+
+    /// The line above the list. One place decides it, so it can never say there are no APKs while
+    /// the table below shows one: that contradiction was on screen in his first run.
+    pub fn update_apps_note(&self) {
+        let running = self.engine.status().state != GuestState::NotRunning;
+        let empty = apk_files(&self.root).is_empty();
+        let note = if running {
+            "Copy in Windows, click this window and press Ctrl+V to type it into the app in front in Android."
+        } else if empty {
+            "No APKs yet. Drop one on this window, or press + Add APK."
+        } else {
+            "Every APK in the apks folder is listed here. Drop another on the window to add it."
+        };
+        crate::theme::set_text(self.txt_apps_note, note);
     }
 
     pub fn load_settings(&self) {
