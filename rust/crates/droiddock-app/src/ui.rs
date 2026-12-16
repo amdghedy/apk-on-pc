@@ -200,7 +200,7 @@ impl Dock {
         // ---- Apps -------------------------------------------------------
         let heading_apps = line(apps_page, "Your apps", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
         let txt_app_count =
-            line(apps_page, "0 installed", CONTENT_X + 140, 36, 200, 18, crate::theme::Style::Quiet);
+            line(apps_page, "0 APKs in the folder", CONTENT_X + 140, 36, 220, 18, crate::theme::Style::Quiet);
         let txt_apps_note = line(
             apps_page,
             "Every APK you drop in the apks folder appears here. There is no compatibility list.",

@@ -66,7 +66,12 @@ order, and each step is a sentence the window can print:
 
 1. **Preflight.** QEMU, its firmware files, an Android image, a usable port, adb, the apps folder,
    the picture helper. Anything missing is named with what to do about it, and a missing item
-   stops the boot before anything is started.
+   stops the boot before anything is started. The footer's number counts only what is missing, not
+   what is worth knowing: adb is needed to install rather than to start, the picture helper is
+   optional, and a memory warning still starts the guest, so those keep their own sentences on the
+   Updates page and are not counted. The engine's firmware files go with the engine, so a missing
+   engine counts once however much of its folder is absent. `EngineReport::missing_count` holds
+   that rule, and its tests are the place to change it.
 2. **Already running?** A process id from the last run, checked for liveness. A second click on
    Start does not start a second guest.
 3. **Spawn.** The same QEMU argument list the engine script used: `q35`, `-cpu max`,

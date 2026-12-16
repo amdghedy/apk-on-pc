@@ -82,6 +82,25 @@ impl EngineReport {
     pub fn ready(&self) -> bool {
         self.items.iter().all(|item| item.state != ItemState::Missing)
     }
+
+    /// How many things are actually absent. This is the number the window's footer shows, so it
+    /// counts only what is missing and not what is merely worth knowing: adb is only needed to
+    /// install, the picture helper is optional, and a memory warning still starts the guest.
+    ///
+    /// The engine's firmware files belong to the engine, so a missing engine counts once however
+    /// much of its folder is absent: a folder that is half there is still missing and says one. If
+    /// the engine is there and its firmware is not, that is a broken folder and also says one.
+    pub fn missing_count(&self) -> usize {
+        let engine_gone = self
+            .items
+            .iter()
+            .any(|item| item.id == "qemu" && item.state == ItemState::Missing);
+        self.items
+            .iter()
+            .filter(|item| item.state == ItemState::Missing)
+            .filter(|item| !(engine_gone && item.id == "qemushare"))
+            .count()
+    }
 }
 
 /// Where the guest is, right now.
@@ -292,3 +311,73 @@ impl std::fmt::Display for EngineError {
 }
 
 impl std::error::Error for EngineError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, state: ItemState) -> PreflightItem {
+        PreflightItem {
+            id: id.to_string(),
+            label: id.to_string(),
+            state,
+            detail: String::new(),
+            fix: String::new(),
+        }
+    }
+
+    fn report(items: Vec<PreflightItem>) -> EngineReport {
+        EngineReport { kind: EngineKind::Qemu, installed: false, version: String::new(), items }
+    }
+
+    #[test]
+    fn a_fresh_machine_missing_the_engine_and_the_image_counts_two() {
+        let report = report(vec![
+            item("qemu", ItemState::Missing),
+            item("qemushare", ItemState::Missing),
+            item("iso", ItemState::Missing),
+            item("port", ItemState::Ok),
+            item("memory", ItemState::Ok),
+            item("adb", ItemState::Warn),
+            item("apks", ItemState::Ok),
+            item("helper", ItemState::Warn),
+        ]);
+        // The engine's firmware goes with the engine: one press, one item.
+        assert_eq!(report.missing_count(), 2);
+    }
+
+    #[test]
+    fn warnings_are_not_missing() {
+        let report = report(vec![
+            item("qemu", ItemState::Ok),
+            item("qemushare", ItemState::Ok),
+            item("iso", ItemState::Ok),
+            item("memory", ItemState::Warn),
+            item("adb", ItemState::Warn),
+            item("helper", ItemState::Warn),
+        ]);
+        assert_eq!(report.missing_count(), 0);
+    }
+
+    #[test]
+    fn an_engine_folder_that_is_half_there_still_counts_one() {
+        let report = report(vec![
+            item("qemu", ItemState::Ok),
+            item("qemushare", ItemState::Missing),
+            item("iso", ItemState::Ok),
+        ]);
+        assert_eq!(report.missing_count(), 1);
+    }
+
+    #[test]
+    fn a_broken_port_or_a_machine_too_small_for_the_memory_counts() {
+        let report = report(vec![
+            item("qemu", ItemState::Ok),
+            item("qemushare", ItemState::Ok),
+            item("iso", ItemState::Ok),
+            item("port", ItemState::Missing),
+            item("memory", ItemState::Missing),
+        ]);
+        assert_eq!(report.missing_count(), 2);
+    }
+}

@@ -55,16 +55,17 @@ fn log_failure(root: &Path, text: &str) {
     }
 }
 
+/// The number in the footer, which is what a person judges progress by, so it counts only what is
+/// actually absent. The rule lives in `EngineReport::missing_count`, where it is tested: a warning
+/// is not missing, and the engine's firmware goes with the engine.
 fn summary(report: &EngineReport) -> String {
-    let missing = report
-        .items
-        .iter()
-        .filter(|item| item.state != droiddock_core::ItemState::Ok)
-        .count();
+    let missing = report.missing_count();
+    let words = if missing == 1 { "missing item" } else { "missing items" };
     format!(
-        "Backend: {}    {} missing item(s)    {}",
+        "Backend: {}    {} {}    {}",
         report.kind.name(),
         missing,
+        words,
         report.version
     )
 }
@@ -778,10 +779,13 @@ impl Dock {
             self.app_paths.borrow_mut().push(path.clone());
         }
         crate::theme::set_rows(self.apps_list, rows);
-        crate::theme::set_text(self.txt_app_count, &format!(
-            "{} installed",
-            if files.is_empty() { 0 } else { files.len() }
-        ));
+        // A count of files in the folder, said that way. "1 installed" above a guest that is not
+        // even running reads as an app already inside Android, which it is not.
+        let count = files.len();
+        crate::theme::set_text(
+            self.txt_app_count,
+            &format!("{count} {} in the folder", if count == 1 { "APK" } else { "APKs" }),
+        );
         self.update_apps_note();
     }
 
