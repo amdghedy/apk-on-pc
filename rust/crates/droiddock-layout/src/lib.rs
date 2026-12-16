@@ -80,6 +80,17 @@ pub const ADD_APK: Rect = Rect::new(CONTENT_X + CONTENT_W - 136, 24, 136, 34);
 pub const OPEN_APP: Rect = Rect::new(ADD_APK.x - 146, ADD_APK.y, 136, ADD_APK.h);
 pub const OWN_WINDOW: Rect = Rect::new(OPEN_APP.x - 146, OPEN_APP.y, 136, OPEN_APP.h);
 
+/// The Updates page. The engine button keeps its own row, exactly as it was approved.
+pub const CHECK_ENGINE: Rect = Rect::new(CONTENT_X, 186, 220, 34);
+/// Under it: the image and the check, side by side.
+pub const GET_IMAGE: Rect = Rect::new(CONTENT_X, 232, 200, 34);
+pub const CHECK_ALL: Rect = Rect::new(CONTENT_X + 210, 232, 160, 34);
+/// The six lines the check writes, and the sentence under them.
+pub const CHECK_LINES_Y: i32 = 280;
+pub const CHECK_LINE_H: i32 = 18;
+pub const CHECK_COUNT: usize = 6;
+pub const CHECK_SUMMARY: Rect = Rect::new(CONTENT_X, 396, 700, 44);
+
 /// Everything the window draws, for the checks below.
 pub fn all_rects() -> Vec<(&'static str, Rect)> {
     let mut rects: Vec<(&'static str, Rect)> = FOOTER_FACTS.to_vec();
@@ -93,6 +104,10 @@ pub fn all_rects() -> Vec<(&'static str, Rect)> {
     rects.push(("add apk", ADD_APK));
     rects.push(("open app", OPEN_APP));
     rects.push(("own window", OWN_WINDOW));
+    rects.push(("check engine", CHECK_ENGINE));
+    rects.push(("get image", GET_IMAGE));
+    rects.push(("check all", CHECK_ALL));
+    rects.push(("check summary", CHECK_SUMMARY));
     rects
 }
 

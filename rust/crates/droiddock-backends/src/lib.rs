@@ -29,6 +29,33 @@ pub fn chosen_kind() -> EngineKind {
 }
 
 /// Build the backend the environment asks for.
+/// One line of the self-check, as the window shows it. The type lives with the engine that fills
+/// it in, and the window only ever sees this.
+pub use droiddock_qemu::selfcheck::Step as CheckStep;
+
+/// Run the whole self-check. Behind this function so the window stays ignorant of which engine is
+/// underneath it, the same rule that keeps the app off the engine crates.
+pub fn self_check(
+    engine: &dyn Engine,
+    images: &std::path::Path,
+    apk: Option<&std::path::Path>,
+) -> Vec<CheckStep> {
+    droiddock_qemu::selfcheck::run(engine, images, apk)
+}
+
+/// The one sentence under the check lines.
+pub fn check_summary(steps: &[CheckStep]) -> droiddock_core::Message {
+    droiddock_qemu::selfcheck::summary(steps)
+}
+
+/// Fetch the Android image, verified against the checksum its project publishes.
+pub fn fetch_image(
+    fetch: &mut dyn droiddock_store::Fetch,
+    images: &std::path::Path,
+) -> Result<String, String> {
+    droiddock_qemu::image::fetch_image(fetch, images, &droiddock_qemu::image::Wanted::bliss())
+}
+
 pub fn chosen(paths: EnginePaths) -> Box<dyn Engine> {
     by_kind(chosen_kind(), paths)
 }

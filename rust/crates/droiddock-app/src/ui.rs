@@ -95,6 +95,10 @@ pub struct Dock {
     pub txt_installed: u32,
     pub txt_offered: u32,
     pub btn_check_engine: u32,
+    pub btn_get_image: u32,
+    pub btn_check_all: u32,
+    /// The six lines the self-check writes, top to bottom.
+    pub check_lines: Vec<u32>,
     pub update_status: u32,
 
     pub heading_about: u32,
@@ -350,11 +354,49 @@ impl Dock {
         let btn_check_engine = button(
             updates_page,
             "Get or repair the engine",
-            (CONTENT_X, 186, 220, 34),
+            (
+                layout::CHECK_ENGINE.x,
+                layout::CHECK_ENGINE.y,
+                layout::CHECK_ENGINE.w,
+                layout::CHECK_ENGINE.h,
+            ),
             crate::theme::Role::Quiet,
         );
-        let update_status =
-            line(updates_page, "", CONTENT_X, 238, 700, 44, crate::theme::Style::Paragraph);
+        // A second row rather than a third button beside the first: the engine button is the one
+        // pressed first, and it keeps the row it was approved on.
+        let btn_get_image = button(
+            updates_page,
+            "Get the Android image",
+            (layout::GET_IMAGE.x, layout::GET_IMAGE.y, layout::GET_IMAGE.w, layout::GET_IMAGE.h),
+            crate::theme::Role::Quiet,
+        );
+        let btn_check_all = button(
+            updates_page,
+            "Check everything",
+            (layout::CHECK_ALL.x, layout::CHECK_ALL.y, layout::CHECK_ALL.w, layout::CHECK_ALL.h),
+            crate::theme::Role::Quiet,
+        );
+        let mut check_lines = Vec::with_capacity(layout::CHECK_COUNT);
+        for index in 0..layout::CHECK_COUNT {
+            check_lines.push(line(
+                updates_page,
+                "",
+                CONTENT_X,
+                layout::CHECK_LINES_Y + index as i32 * layout::CHECK_LINE_H,
+                780,
+                layout::CHECK_LINE_H,
+                crate::theme::Style::Quiet,
+            ));
+        }
+        let update_status = line(
+            updates_page,
+            "",
+            layout::CHECK_SUMMARY.x,
+            layout::CHECK_SUMMARY.y,
+            layout::CHECK_SUMMARY.w,
+            layout::CHECK_SUMMARY.h,
+            crate::theme::Style::Paragraph,
+        );
 
         // ---- About ------------------------------------------------------
         let heading_about = line(about_page, "About", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
@@ -460,6 +502,9 @@ impl Dock {
             txt_installed,
             txt_offered,
             btn_check_engine,
+            btn_get_image,
+            btn_check_all,
+            check_lines,
             update_status,
             heading_about,
             about_body,

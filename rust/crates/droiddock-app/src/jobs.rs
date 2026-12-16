@@ -16,6 +16,10 @@ pub enum Done {
     Apk(App, Result<Vec<u8>, String>),
     /// The engine and adb, in place or not. A sentence either way: what is there, or what is not.
     Installed(Result<String, String>),
+    /// The Android image, which is two gigabytes and takes as long as it takes.
+    Image(Result<String, String>),
+    /// Every step of the self-check, in order.
+    Checked(Vec<droiddock_backends::CheckStep>),
 }
 
 struct Slot {
@@ -91,6 +95,27 @@ impl Jobs {
                 Ok(report) => Ok(report.detail.as_str().to_string()),
                 Err(error) => Err(error.sentence()),
             })
+        });
+    }
+
+    /// The Android image, from the project that publishes it, checked against its checksum.
+    pub fn fetch_image(&self, images: std::path::PathBuf) {
+        self.start(move || {
+            let mut fetch = droiddock_store::net::WinHttp;
+            Done::Image(droiddock_backends::fetch_image(&mut fetch, &images))
+        });
+    }
+
+    /// Every step of the self-check, on a thread so the window keeps answering while adb works.
+    pub fn check_everything(
+        &self,
+        paths: EnginePaths,
+        images: std::path::PathBuf,
+        apk: Option<std::path::PathBuf>,
+    ) {
+        self.start(move || {
+            let engine = droiddock_backends::chosen(paths);
+            Done::Checked(droiddock_backends::self_check(engine.as_ref(), &images, apk.as_deref()))
         });
     }
 

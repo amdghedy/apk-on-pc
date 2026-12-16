@@ -126,6 +126,7 @@ dependencies = [
  "droiddock-mf",
  "droiddock-native",
  "droiddock-qemu",
+ "droiddock-store",
  "droiddock-stream",
 ]
 
