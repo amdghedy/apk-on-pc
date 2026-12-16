@@ -162,6 +162,7 @@ fn run() {
             .map(|exe| exe.display().to_string())
             .unwrap_or_else(|_| String::from("an unknown folder"))
     ));
+    dock.borrow().write_starter_settings();
     dock.borrow().refresh_all();
     trace::line("first page is up; waiting for a click");
     nwg::dispatch_thread_events();
@@ -658,6 +659,26 @@ impl Dock {
                 }
             }
             Err(error) => crate::theme::set_text(self.txt_settings_status, &error.sentence()),
+        }
+    }
+
+    /// The first time the window opens on a machine, write the settings it should start from.
+    ///
+    /// The numbers come from the backend, which asks the machine what it can give. Leaving a
+    /// constant there instead is how a guest ends up asked for more memory than the machine has,
+    /// which looks like a slow boot rather than like a wrong number.
+    pub fn write_starter_settings(&self) {
+        let path = self.root.join("engine").join("config.txt");
+        if path.exists() {
+            return;
+        }
+        let Some(text) = self.engine.starter_settings() else { return };
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        match std::fs::write(&path, text) {
+            Ok(()) => trace::line("wrote the first settings file for this machine"),
+            Err(error) => trace::line(&format!("could not write the first settings file: {error}")),
         }
     }
 

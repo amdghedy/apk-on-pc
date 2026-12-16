@@ -36,6 +36,9 @@ pub struct FakeSystem {
     pub sleeps: RefCell<Vec<u64>>,
     /// The fake clock, in milliseconds since the epoch.
     pub clock: std::cell::Cell<u64>,
+    /// What this machine claims about its memory and its processors. `None` means it says nothing.
+    pub host_memory: std::cell::Cell<Option<(u64, u64)>>,
+    pub host_cores: std::cell::Cell<Option<u32>>,
 }
 
 impl FakeSystem {
@@ -85,6 +88,17 @@ impl FakeSystem {
     }
 
     /// Set the fake clock.
+    /// A machine with this much memory: total, then available.
+    pub fn with_host_memory(self, total_mb: u64, available_mb: u64) -> Self {
+        self.host_memory.set(Some((total_mb, available_mb)));
+        self
+    }
+
+    pub fn with_host_cores(self, cores: u32) -> Self {
+        self.host_cores.set(Some(cores));
+        self
+    }
+
     pub fn at_millis(self, millis: u64) -> Self {
         self.clock.set(millis);
         self
@@ -229,6 +243,12 @@ impl System for FakeSystem {
     fn now_millis(&self) -> u64 {
         self.clock.get()
     }
+    fn host_memory_mb(&self) -> Option<(u64, u64)> {
+        self.host_memory.get()
+    }
+    fn host_cores(&self) -> Option<u32> {
+        self.host_cores.get()
+    }
 }
 
 /// So a test can hand the engine a machine and still read its records afterwards.
@@ -284,5 +304,11 @@ impl System for std::rc::Rc<FakeSystem> {
     }
     fn now_millis(&self) -> u64 {
         (**self).now_millis()
+    }
+    fn host_memory_mb(&self) -> Option<(u64, u64)> {
+        (**self).host_memory_mb()
+    }
+    fn host_cores(&self) -> Option<u32> {
+        (**self).host_cores()
     }
 }

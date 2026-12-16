@@ -23,6 +23,19 @@ use system::{RealSystem, System};
 /// How long to wait before deciding a guest that will not stay up has already died.
 const STARTUP_GRACE_MS: u64 = 4000;
 
+/// The memory in the settings, against what this machine can give.
+///
+/// `usable` is the most a guest should be asked for: three quarters of what is free, in whole
+/// 256 MB steps, never below 512. `None` when the machine cannot be asked, in which case nothing
+/// is claimed about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryPlan {
+    pub asked: u32,
+    pub usable: Option<u32>,
+    pub total: Option<u64>,
+    pub available: Option<u64>,
+}
+
 pub struct QemuEngine {
     paths: EnginePaths,
     system: Box<dyn System>,
@@ -65,6 +78,32 @@ impl QemuEngine {
         match self.system.read_text(&self.paths.home().join("config.txt")) {
             Some(text) => Config::parse(&text),
             None => Config::default(),
+        }
+    }
+
+    /// What this machine can give a guest, and what the number in the settings means for it.
+    ///
+    /// A guest asked for more memory than the machine has does not fail politely: QEMU cannot
+    /// allocate it, or the guest kernel resets in a loop, and both look like a slow boot. This is
+    /// read before anything is started, so the answer can be a sentence instead.
+    fn memory_plan(&self) -> MemoryPlan {
+        let asked = self.config().memory_mb;
+        match self.system.host_memory_mb() {
+            None => MemoryPlan { asked, usable: None, total: None, available: None },
+            Some((total, available)) => {
+                // Available is what matters, but a machine that reports nothing free is more
+                // likely to be reporting badly than to be full, so fall back to three quarters
+                // of the total.
+                let free = if available == 0 { total * 3 / 4 } else { available };
+                let room = (free * 3 / 4).min(total * 3 / 4);
+                let usable = ((room / 256) * 256).max(512) as u32;
+                MemoryPlan {
+                    asked,
+                    usable: Some(usable),
+                    total: Some(total),
+                    available: Some(available),
+                }
+            }
         }
     }
 
@@ -221,6 +260,22 @@ impl QemuEngine {
             Some((w, h)) if w > 0 && h > 0 => (w, h, dpi.unwrap_or(320)),
             _ => (720, 1280, dpi.unwrap_or(320)),
         }
+    }
+
+    /// How many times the guest has started over, read from its own serial output.
+    ///
+    /// QEMU appends to the serial file for the life of the process, so a guest that resets writes
+    /// its opening lines again. Comparing the first two hundred characters against the rest of the
+    /// file needs no knowledge of what the image prints, and a reboot loop is exactly what a guest
+    /// short of memory does.
+    fn restarts(&self) -> usize {
+        let Some(text) = self.system.read_text(&self.serial_path()) else { return 0 };
+        let text = text.trim_start();
+        let marker: String = text.chars().take(200).collect();
+        if marker.chars().count() < 200 {
+            return 0;
+        }
+        text.matches(&marker).count().saturating_sub(1)
     }
 
     fn guest_pid(&self) -> Option<u32> {
@@ -384,6 +439,46 @@ impl QemuEngine {
             ));
         }
 
+        // Memory: the number in the settings against what this machine can actually give.
+        let plan = self.memory_plan();
+        if let (Some(usable), Some(total)) = (plan.usable, plan.total) {
+            let asked = plan.asked as u64;
+            let free = plan.available.unwrap_or(0);
+            if asked > total {
+                items.push(Self::item(
+                    "memory",
+                    "Memory",
+                    ItemState::Missing,
+                    &format!(
+                        "memory={asked} MB is more than this machine has: {total} MB in total, {free} MB free"
+                    ),
+                    &format!(
+                        "Set Memory on the Settings page to {usable} or less. A guest asked for more memory than the machine has will reset in a loop, or QEMU will stop, and neither says why."
+                    ),
+                ));
+            } else if asked > usable as u64 {
+                items.push(Self::item(
+                    "memory",
+                    "Memory",
+                    ItemState::Warn,
+                    &format!(
+                        "memory={asked} MB, and this machine has {total} MB with {free} MB free, so about {usable} MB is what it can spare"
+                    ),
+                    &format!(
+                        "If Android resets or never comes up, set Memory on the Settings page to {usable}."
+                    ),
+                ));
+            } else {
+                items.push(Self::item(
+                    "memory",
+                    "Memory",
+                    ItemState::Ok,
+                    &format!("{asked} MB, and this machine has {total} MB with {free} MB free"),
+                    "",
+                ));
+            }
+        }
+
         match self.adb() {
             Some(adb) => items.push(Self::item("adb", "adb", ItemState::Ok, &adb.display().to_string(), "")),
             None => items.push(Self::item(
@@ -510,19 +605,44 @@ impl Engine for QemuEngine {
                 };
                 GuestStatus { state: GuestState::Running, detail: Message::new(&detail) }
             }
-            Some(false) if seen_for >= UNREACHABLE_AFTER_SECS => GuestStatus {
-                state: GuestState::Unreachable,
-                detail: Message::new(&format!(
-                    "Android has been running for {} minutes (process {pid}) and has never answered adb, so nothing can be installed or opened. Stop it, then check that the images folder holds a working image.",
-                    seen_for / 60
-                )),
-            },
-            Some(false) => GuestStatus {
-                state: GuestState::Starting,
-                detail: Message::new(&format!(
-                    "Android is starting (process {pid}). It is not answering adb yet; the first boot takes several minutes."
-                )),
-            },
+            Some(false) => {
+                let restarts = self.restarts();
+                let asked = self.config().memory_mb;
+                if restarts >= 2 {
+                    // A guest that has started over twice has not had a slow boot; it has failed
+                    // twice. Calling that "starting" forever is the worst answer, because it looks
+                    // like patience will fix it.
+                    GuestStatus {
+                        state: GuestState::Unreachable,
+                        detail: Message::new(&format!(
+                            "Android has started over {restarts} times in {} minutes and has not come up. A guest that does that is usually short of memory: it is asked for {asked} MB. Lower Memory on the Settings page, or check that the image in the images folder is the one you meant.",
+                            (seen_for / 60).max(1)
+                        )),
+                    }
+                } else if restarts == 1 {
+                    GuestStatus {
+                        state: GuestState::Starting,
+                        detail: Message::new(&format!(
+                            "Android started over once after {seen_for} seconds (process {pid}) and is booting again. That often means it cannot get the {asked} MB it asks for; if it starts over again, lower Memory on the Settings page."
+                        )),
+                    }
+                } else if seen_for >= UNREACHABLE_AFTER_SECS {
+                    GuestStatus {
+                        state: GuestState::Unreachable,
+                        detail: Message::new(&format!(
+                            "Android has been running for {} minutes (process {pid}) and has never answered adb, so nothing can be installed or opened. Stop it, then check that the images folder holds a working image.",
+                            seen_for / 60
+                        )),
+                    }
+                } else {
+                    GuestStatus {
+                        state: GuestState::Starting,
+                        detail: Message::new(&format!(
+                            "Android is starting (process {pid}). It is not answering adb yet; the first boot takes several minutes."
+                        )),
+                    }
+                }
+            }
             None if seen_for >= UNREACHABLE_AFTER_SECS => GuestStatus {
                 state: GuestState::Unreachable,
                 detail: Message::new(&format!(
@@ -686,6 +806,30 @@ impl Engine for QemuEngine {
             )));
         }
         Ok(())
+    }
+
+    /// Numbers this machine can actually give, for the first time the window opens.
+    fn starter_settings(&self) -> Option<String> {
+        let cores = self.system.host_cores().map(|count| count.clamp(1, 8)).unwrap_or(4);
+        let (memory, note) = match self.system.host_memory_mb() {
+            Some((total, available)) => {
+                let free = if available == 0 { total * 3 / 4 } else { available };
+                // A quarter of the machine, at least a gigabyte and at most four, and never more
+                // than three quarters of what is free right now.
+                let wish = (total / 4).clamp(1024, 4096);
+                let room = (free * 3 / 4).max(512);
+                (
+                    wish.min(room) as u32,
+                    format!("{total} MB of memory with {available} MB free, and {cores} processors"),
+                )
+            }
+            None => (3072, format!("{cores} processors; the memory could not be read from this machine, so it is the usual default")),
+        };
+        Some(format!(
+            "# Run APKPC settings. The window writes this file; these are the numbers it starts from.\n\
+             # Chosen for this machine: {note}.\n\
+             memory={memory}\ncores={cores}\nport=5555\n"
+        ))
     }
 
     fn install(&self) -> Result<InstallReport, EngineError> {

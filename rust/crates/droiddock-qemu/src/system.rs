@@ -47,6 +47,13 @@ pub trait System {
 
     /// Milliseconds since the Unix epoch. The boot timing is measured against this.
     fn now_millis(&self) -> u64;
+
+    /// This machine's physical memory, total and available, in megabytes. `None` when the machine
+    /// cannot be asked, in which case nothing is claimed about it.
+    fn host_memory_mb(&self) -> Option<(u64, u64)>;
+
+    /// How many processors this machine has, if it can be asked.
+    fn host_cores(&self) -> Option<u32>;
 }
 
 /// The folder to start a program in.
@@ -212,6 +219,62 @@ impl System for RealSystem {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as u64)
             .unwrap_or(0)
+    }
+
+    fn host_memory_mb(&self) -> Option<(u64, u64)> {
+        host::memory_mb()
+    }
+
+    fn host_cores(&self) -> Option<u32> {
+        std::thread::available_parallelism().ok().map(|count| count.get() as u32)
+    }
+}
+
+/// What the machine itself says about its memory.
+///
+/// A guest asked for more memory than the machine has does not fail politely. QEMU cannot allocate
+/// it, or the guest kernel resets in a loop, and both look like a slow boot. Asking first turns
+/// that into a sentence before anything is started.
+mod host {
+    #[cfg(windows)]
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        length: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    /// Total and available physical memory in megabytes, or `None` when it cannot be read.
+    #[cfg(windows)]
+    pub fn memory_mb() -> Option<(u64, u64)> {
+        let mut status = MemoryStatusEx {
+            length: core::mem::size_of::<MemoryStatusEx>() as u32,
+            ..Default::default()
+        };
+        let asked = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if asked == 0 || status.total_phys == 0 {
+            return None;
+        }
+        const MB: u64 = 1024 * 1024;
+        Some((status.total_phys / MB, status.avail_phys / MB))
+    }
+
+    #[cfg(not(windows))]
+    pub fn memory_mb() -> Option<(u64, u64)> {
+        None
     }
 }
 

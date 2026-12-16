@@ -156,6 +156,14 @@ pub trait Engine {
 
     /// Where this backend keeps its files, so the window can show a folder.
     fn paths(&self) -> &EnginePaths;
+
+    /// A settings file to write the first time the window opens, if this backend has an opinion
+    /// about this machine. The default is no opinion, which is right for a backend that needs
+    /// nothing tuned. It exists so a first run can start from numbers this machine can actually
+    /// give, instead of a constant that may be larger than the machine's memory.
+    fn starter_settings(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Everything needed to open one app's frames, and nothing that ties the window to a backend.
