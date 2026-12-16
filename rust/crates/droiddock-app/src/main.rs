@@ -173,6 +173,7 @@ fn run() {
                         dock.refresh_guest();
                         dock.refresh_notifications();
                         dock.paint_image_progress();
+                        dock.paint_engine_progress();
                     }
 
                     _ => {}
@@ -232,7 +233,11 @@ impl Dock {
                 self.message("Still working on the last download. Give it a moment.");
             } else {
                 self.message("Getting the engine and adb. The window stays usable while they download.");
-                self.jobs.install(self.engine.paths().clone());
+                if let Ok(mut slot) = self.engine_progress.lock() {
+                    *slot = (0, 0);
+                }
+                self.jobs
+                    .install(self.engine.paths().clone(), self.engine_progress.clone());
             }
         } else if handle == self.btn_get_image {
             if self.jobs.is_busy() {
@@ -930,6 +935,36 @@ impl Dock {
             )
         } else {
             format!("Getting the Android image: {} MB so far.", mib(got))
+        };
+        drop(slot);
+        self.message(&sentence);
+    }
+
+    /// The same for the engine and adb. The engine is the big one and it comes from the product's
+    /// own address, so a silent window during it would look exactly like a failure.
+    pub fn paint_engine_progress(&self) {
+        if !self.jobs.is_busy() {
+            return;
+        }
+        let Ok(slot) = self.engine_progress.lock() else {
+            return;
+        };
+        let (got, total) = *slot;
+        if got == 0 {
+            return;
+        }
+        let mib = |bytes: u64| bytes / (1024 * 1024);
+        let sentence = if total > 0 {
+            format!(
+                "Getting the engine: {} of {} MB. If it stops, it carries on from where it stopped.",
+                mib(got),
+                mib(total)
+            )
+        } else {
+            format!(
+                "Getting the engine: {} MB so far. If it stops, it carries on from where it stopped.",
+                mib(got)
+            )
         };
         drop(slot);
         self.message(&sentence);

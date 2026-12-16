@@ -38,7 +38,7 @@ fn engine_with(machine: &Rc<FakeSystem>) -> QemuEngine {
 
 /// Install with a scripted network, so the test never reaches the real dl.google.com.
 fn install_with(machine: &Rc<FakeSystem>, fetch: &mut ScriptedFetch) -> Result<String, String> {
-    match engine_with(machine).install_all(fetch) {
+    match engine_with(machine).install_all(fetch, &mut |_, _| {}) {
         Ok(report) => Ok(report.detail.as_str().to_string()),
         Err(error) => Err(error.sentence()),
     }
@@ -123,9 +123,11 @@ fn an_engine_already_in_place_is_left_alone() {
 }
 
 #[test]
-fn with_no_parts_it_says_where_the_parts_should_be() {
+fn with_no_parts_it_tries_the_download_then_says_where_the_parts_go() {
+    // No parts beside the app, and no network either: the sentence has to carry both facts,
+    // because the offline way is the one that works on a machine that refuses the download.
     let error = install_with(&Rc::new(FakeSystem::new()), &mut ScriptedFetch::new()).unwrap_err();
-    assert!(error.contains("engine-parts"), "{error}");
+    assert!(error.contains("could not be fetched"), "{error}");
     assert!(error.contains("engine-parts folder"), "{error}");
 }
 

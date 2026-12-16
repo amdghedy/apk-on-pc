@@ -42,6 +42,9 @@ pub struct Dock {
     pub showing: std::cell::Cell<View>,
     /// How far the image download has got: bytes written, and the total when the server said.
     pub image_progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
+    /// The same for the engine, which is tens of megabytes rather than gigabytes but still long
+    /// enough that a silent window reads as a hang. Only one of the two runs at a time.
+    pub engine_progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
     /// Whether the person has already been told the guest is not answering.
     pub complained: std::cell::Cell<bool>,
     /// Whether the guest was starting on the previous tick, so the sentence that says how long
@@ -510,6 +513,7 @@ impl Dock {
             showing: std::cell::Cell::new(View::Apps),
             was_starting: std::cell::Cell::new(false),
             image_progress: std::sync::Arc::new(std::sync::Mutex::new((0, 0))),
+            engine_progress: std::sync::Arc::new(std::sync::Mutex::new((0, 0))),
             window,
             engine,
             root,

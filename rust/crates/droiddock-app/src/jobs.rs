@@ -88,10 +88,18 @@ impl Jobs {
 
     /// The engine and adb. Google's platform-tools is several megabytes and the engine is tens, so
     /// this runs on a thread of its own: a window that stops answering while it works looks broken.
-    pub fn install(&self, paths: EnginePaths) {
+    pub fn install(
+        &self,
+        paths: EnginePaths,
+        progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
+    ) {
         self.start(move || {
             let engine = droiddock_backends::chosen(paths);
-            Done::Installed(match engine.install() {
+            Done::Installed(match engine.install(&mut |got, total| {
+                if let Ok(mut slot) = progress.lock() {
+                    *slot = (got, total);
+                }
+            }) {
                 Ok(report) => Ok(report.detail.as_str().to_string()),
                 Err(error) => Err(error.sentence()),
             })

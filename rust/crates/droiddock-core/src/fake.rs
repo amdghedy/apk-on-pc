@@ -89,7 +89,7 @@ impl Engine for FakeEngine {
         Ok(())
     }
 
-    fn install(&self) -> Result<InstallReport, EngineError> {
+    fn install(&self, _progress: &mut dyn FnMut(u64, u64)) -> Result<InstallReport, EngineError> {
         Ok(InstallReport { detail: Message::new("The test engine is already in place.") })
     }
 

@@ -182,7 +182,10 @@ pub trait Engine {
 
     /// Put the engine itself in place if it is missing or damaged. A backend that needs nothing
     /// downloaded says so and succeeds.
-    fn install(&self) -> Result<InstallReport, EngineError>;
+    /// Put the engine and adb in place. `progress` is told how many bytes have arrived and how
+    /// many there are, with 0 for the total when the server did not say, because forty megabytes
+    /// with no sign of life looks like a hang.
+    fn install(&self, progress: &mut dyn FnMut(u64, u64)) -> Result<InstallReport, EngineError>;
 
     /// Install an APK that is already on disk.
     fn install_apk(&self, apk: &Path) -> Result<InstallReport, EngineError>;
