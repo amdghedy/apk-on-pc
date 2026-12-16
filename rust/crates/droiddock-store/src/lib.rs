@@ -23,8 +23,16 @@ pub trait Fetch {
 
     /// The same body written straight to a file, for the things too big to hold in memory. Returns
     /// how many bytes were written. A fetcher that cannot do this says so rather than trying.
-    fn get_to(&mut self, url: &str, path: &std::path::Path) -> Result<u64, String> {
-        let _ = (url, path);
+    /// `progress` is told how many bytes have arrived and how many there are in total, with 0 for
+    /// the total when the server did not say. A download of two gigabytes with no sign of life
+    /// looks like a hang, and that is what this is for.
+    fn get_to(
+        &mut self,
+        url: &str,
+        path: &std::path::Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
+        let _ = (url, path, progress);
         Err(String::from("this fetcher cannot write a download to a file"))
     }
 }

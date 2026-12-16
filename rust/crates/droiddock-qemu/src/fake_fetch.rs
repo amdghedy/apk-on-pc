@@ -41,11 +41,26 @@ impl ScriptedFetch {
 }
 
 impl Fetch for ScriptedFetch {
-    fn get_to(&mut self, url: &str, path: &std::path::Path) -> Result<u64, String> {
+    fn get_to(
+        &mut self,
+        url: &str,
+        path: &std::path::Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
         let bytes = self.get(url)?;
-        std::fs::write(path, &bytes)
+        // In two pieces, the way a real download arrives in many, so a test can see the count move.
+        let half = bytes.len() / 2;
+        let mut written = 0u64;
+        let mut file = std::fs::File::create(path)
             .map_err(|why| format!("could not write {}: {why}", path.display()))?;
-        Ok(bytes.len() as u64)
+        for piece in [&bytes[..half], &bytes[half..]] {
+            use std::io::Write;
+            file.write_all(piece)
+                .map_err(|why| format!("could not write {}: {why}", path.display()))?;
+            written += piece.len() as u64;
+            progress(written, bytes.len() as u64);
+        }
+        Ok(written)
     }
 
     fn get(&mut self, url: &str) -> Result<Vec<u8>, String> {

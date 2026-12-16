@@ -39,8 +39,13 @@ impl Fetch for WinHttp {
         get(url)
     }
 
-    fn get_to(&mut self, url: &str, path: &std::path::Path) -> Result<u64, String> {
-        get_to(url, path)
+    fn get_to(
+        &mut self,
+        url: &str,
+        path: &std::path::Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
+        get_to(url, path, progress)
     }
 }
 
@@ -100,6 +105,7 @@ mod imp {
     const FLAG_SECURE: u32 = 0x0080_0000;
     const QUERY_STATUS_CODE: u32 = 19;
     const QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+    const QUERY_CONTENT_LENGTH: u32 = 5;
     const OPTION_REDIRECT_POLICY: u32 = 110;
     const REDIRECT_ALLOW_SAME_SCHEME: u32 = 1;
 
@@ -119,7 +125,7 @@ mod imp {
 
     pub fn get(url: &str) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
-        transfer(url, &mut |chunk| {
+        transfer(url, &mut |chunk, _total| {
             out.extend_from_slice(chunk);
             Ok(())
         })?;
@@ -130,15 +136,22 @@ mod imp {
     }
 
     /// The same request, handed over in pieces so a two gigabyte file never sits in memory.
-    pub fn get_to(url: &str, path: &std::path::Path) -> Result<u64, String> {
+    pub fn get_to(
+        url: &str,
+        path: &std::path::Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<u64, String> {
         let mut file = std::fs::File::create(path)
             .map_err(|why| format!("could not start writing {}: {why}", path.display()))?;
         let mut written: u64 = 0;
-        transfer(url, &mut |chunk| {
+        let total = std::cell::Cell::new(0u64);
+        transfer(url, &mut |chunk, length| {
             use std::io::Write;
+            total.set(length);
             file.write_all(chunk)
                 .map_err(|why| format!("could not write to {}: {why}", path.display()))?;
             written += chunk.len() as u64;
+            progress(written, length);
             Ok(())
         })?;
         use std::io::Write;
@@ -149,7 +162,10 @@ mod imp {
         Ok(written)
     }
 
-    fn transfer(url: &str, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    fn transfer(
+        url: &str,
+        sink: &mut dyn FnMut(&[u8], u64) -> Result<(), String>,
+    ) -> Result<(), String> {
         let (host, path, port) = split(url)?;
         let agent = wide(AGENT);
         let host_w = wide(&host);
@@ -227,6 +243,26 @@ mod imp {
             });
         }
 
+        // How big the file is, if the server says. 0 means it did not, and the caller shows a
+        // count without a total rather than a made-up one.
+        let mut total: u64 = 0;
+        // The buffer for a number query is the size of the number it writes, and the length asked
+        // for here is a 64-bit one because the answer is a u64.
+        let mut length: u32 = std::mem::size_of::<u64>() as u32;
+        let asked = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                QUERY_CONTENT_LENGTH | QUERY_FLAG_NUMBER,
+                std::ptr::null(),
+                &mut total as *mut u64 as *mut c_void,
+                &mut length,
+                std::ptr::null_mut(),
+            )
+        };
+        if asked == 0 {
+            total = 0;
+        }
+
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             let mut read: u32 = 0;
@@ -244,7 +280,7 @@ mod imp {
             if read == 0 {
                 break;
             }
-            sink(&buffer[..read as usize])?;
+            sink(&buffer[..read as usize], total)?;
         }
         Ok(())
     }
@@ -259,7 +295,11 @@ pub fn get(_url: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn get_to(_url: &str, _path: &std::path::Path) -> Result<u64, String> {
+pub fn get_to(
+    _url: &str,
+    _path: &std::path::Path,
+    _progress: &mut dyn FnMut(u64, u64),
+) -> Result<u64, String> {
     Err("this build was not made for Windows, so it cannot download anything".to_string())
 }
 

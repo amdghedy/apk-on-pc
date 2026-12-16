@@ -52,8 +52,14 @@ pub fn check_summary(steps: &[CheckStep]) -> droiddock_core::Message {
 pub fn fetch_image(
     fetch: &mut dyn droiddock_store::Fetch,
     images: &std::path::Path,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<String, String> {
-    droiddock_qemu::image::fetch_image(fetch, images, &droiddock_qemu::image::Wanted::bliss())
+    droiddock_qemu::image::fetch_image(
+        fetch,
+        images,
+        &droiddock_qemu::image::Wanted::bliss(),
+        progress,
+    )
 }
 
 pub fn chosen(paths: EnginePaths) -> Box<dyn Engine> {

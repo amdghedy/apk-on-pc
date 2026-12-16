@@ -160,6 +160,7 @@ fn run() {
                     nwg::Event::OnTimerTick => {
                         dock.refresh_guest();
                         dock.refresh_notifications();
+                        dock.paint_image_progress();
                     }
 
                     _ => {}
@@ -226,7 +227,11 @@ impl Dock {
                 self.message("Still working on the last download. Give it a moment.");
             } else {
                 self.message("Getting the Android image from the Bliss OS project. It is about two gigabytes, so this takes a while, and the window stays usable while it does.");
-                self.jobs.fetch_image(self.root.join("images"));
+                if let Ok(mut slot) = self.image_progress.lock() {
+                    *slot = (0, 0);
+                }
+                self.jobs
+                    .fetch_image(self.root.join("images"), self.image_progress.clone());
             }
         } else if handle == self.btn_check_all {
             if self.jobs.is_busy() {
@@ -854,6 +859,33 @@ impl Dock {
 
     /// Show one page and mark the active nav entry. Stock buttons cannot change colour, so the
     /// active page carries a marker instead.
+    /// Say how far the image download has got. A two gigabyte download with nothing on screen
+    /// looks like a window that has stopped working.
+    pub fn paint_image_progress(&self) {
+        if !self.jobs.is_busy() {
+            return;
+        }
+        let Ok(slot) = self.image_progress.lock() else {
+            return;
+        };
+        let (got, total) = *slot;
+        if got == 0 {
+            return;
+        }
+        let mib = |bytes: u64| bytes / (1024 * 1024);
+        let sentence = if total > 0 {
+            format!(
+                "Getting the Android image: {} of {} MB, and it is checked before it is kept.",
+                mib(got),
+                mib(total)
+            )
+        } else {
+            format!("Getting the Android image: {} MB so far.", mib(got))
+        };
+        drop(slot);
+        self.message(&sentence);
+    }
+
     /// Read what Android is showing, but only while its page is the one being looked at: a poll
     /// nobody can see is a subprocess every five seconds for nothing.
     pub fn refresh_notifications(&self) {

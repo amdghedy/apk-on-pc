@@ -40,6 +40,8 @@ pub struct Dock {
     pub noted: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Which page is showing, so the notification poll only runs where it is being read.
     pub showing: std::cell::Cell<View>,
+    /// How far the image download has got: bytes written, and the total when the server said.
+    pub image_progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
     /// Whether the person has already been told the guest is not answering.
     pub complained: std::cell::Cell<bool>,
     /// Work that happens on a thread of its own, so a download never freezes the window.
@@ -503,6 +505,7 @@ impl Dock {
 
         Dock {
             showing: std::cell::Cell::new(View::Apps),
+            image_progress: std::sync::Arc::new(std::sync::Mutex::new((0, 0))),
             window,
             engine,
             root,

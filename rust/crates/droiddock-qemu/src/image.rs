@@ -92,6 +92,7 @@ pub fn fetch_image(
     fetch: &mut dyn Fetch,
     folder: &Path,
     wanted: &Wanted,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<String, String> {
     let target = folder.join(&wanted.name);
     if is_the_wanted_file(&target, wanted) {
@@ -106,7 +107,7 @@ pub fn fetch_image(
     let part = folder.join(format!("{}.part", wanted.name));
     let _ = std::fs::remove_file(&part);
 
-    if let Err(why) = fetch.get_to(&wanted.url, &part) {
+    if let Err(why) = fetch.get_to(&wanted.url, &part, progress) {
         let _ = std::fs::remove_file(&part);
         return Err(format!("the image was not downloaded: {why}"));
     }
@@ -162,13 +163,30 @@ mod tests {
     }
 
     #[test]
+    fn the_download_reports_how_far_it_has_got_while_it_runs() {
+        let folder = folder("progress");
+        let bytes = vec![7u8; 4096];
+        let wanted = wanted_for(&bytes);
+        let mut fetch = ScriptedFetch::new().with_file_bytes(&bytes);
+        let mut seen: Vec<(u64, u64)> = Vec::new();
+
+        fetch_image(&mut fetch, &folder, &wanted, &mut |got, total| seen.push((got, total)))
+            .expect("it should be kept");
+
+        assert_eq!(seen.first().map(|(got, _)| *got), Some(2048), "half way: {seen:?}");
+        assert_eq!(seen.last(), Some(&(4096, 4096)), "the last word is the whole file: {seen:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn an_image_that_matches_its_checksum_is_kept() {
         let folder = folder("good");
         let bytes = b"pretend this is two gigabytes".to_vec();
         let wanted = wanted_for(&bytes);
         let mut fetch = ScriptedFetch::new().with_file_bytes(&bytes);
 
-        let sentence = fetch_image(&mut fetch, &folder, &wanted).expect("it should be kept");
+        let sentence = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {})
+            .expect("it should be kept");
         assert!(sentence.contains("matched the SHA-256"), "{sentence}");
         assert!(folder.join("image.iso").exists());
         assert!(!folder.join("image.iso.part").exists(), "the part file must be gone");
@@ -183,7 +201,7 @@ mod tests {
         wanted.sha256 = String::from("0000000000000000000000000000000000000000000000000000000000000000");
         let mut fetch = ScriptedFetch::new().with_file_bytes(&bytes);
 
-        let error = fetch_image(&mut fetch, &folder, &wanted).unwrap_err();
+        let error = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {}).unwrap_err();
         assert!(error.contains("thrown away"), "{error}");
         assert!(!folder.join("image.iso").exists(), "a bad image must not be kept");
         assert!(!folder.join("image.iso.part").exists(), "nor left half written");
@@ -199,7 +217,8 @@ mod tests {
         let wanted = wanted_for(&bytes);
         let mut fetch = ScriptedFetch::new();
 
-        let sentence = fetch_image(&mut fetch, &folder, &wanted).expect("it is already there");
+        let sentence = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {})
+            .expect("it is already there");
         assert!(sentence.contains("already here"), "{sentence}");
         assert!(fetch.asked().is_empty(), "nothing should be downloaded: {:?}", fetch.asked());
         let _ = std::fs::remove_dir_all(&folder);

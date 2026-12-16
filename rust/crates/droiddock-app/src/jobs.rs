@@ -99,10 +99,25 @@ impl Jobs {
     }
 
     /// The Android image, from the project that publishes it, checked against its checksum.
-    pub fn fetch_image(&self, images: std::path::PathBuf) {
+    ///
+    /// Two gigabytes with no sign of life looks like a hang, so the bytes are counted into a slot
+    /// the window paints while the download runs.
+    pub fn fetch_image(
+        &self,
+        images: std::path::PathBuf,
+        progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
+    ) {
         self.start(move || {
             let mut fetch = droiddock_store::net::WinHttp;
-            Done::Image(droiddock_backends::fetch_image(&mut fetch, &images))
+            Done::Image(droiddock_backends::fetch_image(
+                &mut fetch,
+                &images,
+                &mut |got, total| {
+                    if let Ok(mut slot) = progress.lock() {
+                        *slot = (got, total);
+                    }
+                },
+            ))
         });
     }
 
