@@ -109,6 +109,9 @@ pub struct Dock {
     pub footer_mode: nwg::Label,
     pub footer_guest: nwg::Label,
     pub btn_start: nwg::Button,
+    /// Wakes the window up so the guest status, and the boot timing, keep up without a click.
+    #[allow(dead_code)]
+    pub ticker: nwg::AnimationTimer,
 }
 
 impl Dock {
@@ -396,6 +399,14 @@ impl Dock {
             .build(&mut btn_start)
             .expect("start");
 
+        let mut ticker = nwg::AnimationTimer::default();
+        nwg::AnimationTimer::builder()
+            .parent(&window)
+            .interval(std::time::Duration::from_secs(5))
+            .active(true)
+            .build(&mut ticker)
+            .expect("ticker");
+
         Dock {
             window,
             engine,
@@ -451,6 +462,7 @@ impl Dock {
             footer_mode,
             footer_guest,
             btn_start,
+            ticker,
         }
     }
 }

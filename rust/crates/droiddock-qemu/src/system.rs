@@ -32,6 +32,9 @@ pub trait System {
     fn find_on_path(&self, name: &str) -> Option<PathBuf>;
 
     fn sleep_ms(&self, ms: u64);
+
+    /// Milliseconds since the Unix epoch. The boot timing is measured against this.
+    fn now_millis(&self) -> u64;
 }
 
 /// The real machine.
@@ -157,5 +160,12 @@ impl System for RealSystem {
 
     fn sleep_ms(&self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    fn now_millis(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0)
     }
 }

@@ -31,6 +31,8 @@ pub struct FakeSystem {
     /// Folders that stand in for PATH.
     pub path_entries: RefCell<Vec<PathBuf>>,
     pub sleeps: RefCell<Vec<u64>>,
+    /// The fake clock, in milliseconds since the epoch.
+    pub clock: std::cell::Cell<u64>,
 }
 
 impl FakeSystem {
@@ -76,6 +78,12 @@ impl FakeSystem {
     /// What the next `spawn` returns.
     pub fn answer_spawn(self, answer: Result<u32, String>) -> Self {
         self.spawn_answer.borrow_mut().push_back(answer);
+        self
+    }
+
+    /// Set the fake clock.
+    pub fn at_millis(self, millis: u64) -> Self {
+        self.clock.set(millis);
         self
     }
 
@@ -205,6 +213,10 @@ impl System for FakeSystem {
     fn sleep_ms(&self, ms: u64) {
         self.sleeps.borrow_mut().push(ms);
     }
+
+    fn now_millis(&self) -> u64 {
+        self.clock.get()
+    }
 }
 
 /// So a test can hand the engine a machine and still read its records afterwards.
@@ -250,5 +262,8 @@ impl System for std::rc::Rc<FakeSystem> {
     }
     fn sleep_ms(&self, ms: u64) {
         (**self).sleep_ms(ms);
+    }
+    fn now_millis(&self) -> u64 {
+        (**self).now_millis()
     }
 }

@@ -81,6 +81,52 @@ impl QemuEngine {
         self.paths.home().join("serial.log")
     }
 
+    /// When the current guest was started, and which process it was.
+    fn boot_start_path(&self) -> PathBuf {
+        self.paths.home().join("boot-start.txt")
+    }
+
+    /// Which process's boot time has already been written to the log.
+    fn boot_logged_path(&self) -> PathBuf {
+        self.paths.home().join("boot-logged.txt")
+    }
+
+    /// The record of how long each boot took, beside the exe so it survives a restart.
+    fn times_log(&self) -> PathBuf {
+        self.root.join("boot-times.log")
+    }
+
+    /// If the guest has just become reachable, write the seconds it took to the log and say so.
+    fn record_boot_time(&self, pid: u32) -> Option<u64> {
+        let start = self.system.read_text(&self.boot_start_path())?;
+        let mut parts = start.split_whitespace();
+        let started_pid: u32 = parts.next()?.parse().ok()?;
+        let started_at: u64 = parts.next()?.parse().ok()?;
+        if started_pid != pid {
+            return None;
+        }
+        let already = self
+            .system
+            .read_text(&self.boot_logged_path())
+            .map(|text| text.trim() == pid.to_string())
+            .unwrap_or(false);
+        if already {
+            return None;
+        }
+
+        let seconds = self.system.now_millis().saturating_sub(started_at) / 1000;
+        let config = self.config();
+        let line = format!(
+            "pid={pid} seconds_to_adb={seconds} cores={} memory={} port={}\n",
+            config.cores, config.memory_mb, config.port
+        );
+        let mut log = self.system.read_text(&self.times_log()).unwrap_or_default();
+        log.push_str(&line);
+        let _ = self.system.write_text(&self.times_log(), &log);
+        let _ = self.system.write_text(&self.boot_logged_path(), &pid.to_string());
+        Some(seconds)
+    }
+
     /// The Android image: the one named in config.txt, else the first .iso beside the product.
     fn iso(&self) -> Option<PathBuf> {
         let config = self.config();
@@ -367,10 +413,16 @@ impl Engine for QemuEngine {
             };
         };
         match self.adb_state() {
-            Some(true) => GuestStatus {
-                state: GuestState::Running,
-                detail: Message::new(&format!("Android is running and reachable (process {pid}).")),
-            },
+            Some(true) => {
+                let measured = self.record_boot_time(pid);
+                let detail = match measured {
+                    Some(seconds) => format!(
+                        "Android is running and reachable after {seconds} seconds (process {pid}). Logged to boot-times.log."
+                    ),
+                    None => format!("Android is running and reachable (process {pid})."),
+                };
+                GuestStatus { state: GuestState::Running, detail: Message::new(&detail) }
+            }
             Some(false) => GuestStatus {
                 state: GuestState::Starting,
                 detail: Message::new(&format!(
@@ -435,8 +487,15 @@ impl Engine for QemuEngine {
             return Err(EngineError::refused(said));
         }
 
+        let _ = self.system.write_text(
+            &self.boot_start_path(),
+            &format!("{pid} {}\n", self.system.now_millis()),
+        );
+
         Ok(BootReport {
-            detail: Message::new("Android is starting. The first boot takes several minutes."),
+            detail: Message::new(
+                "Android is starting. The first boot takes several minutes. The seconds it takes are written to boot-times.log beside the exe.",
+            ),
         })
     }
 

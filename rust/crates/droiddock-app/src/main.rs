@@ -108,6 +108,9 @@ fn run() {
                 match event {
                     nwg::Event::OnWindowClose => dock.window.close(),
                     nwg::Event::OnButtonClick => dock.on_click(handle),
+                    // The guest's status is polled, not guessed: this is what notices a guest
+                    // becoming reachable and writes the boot time down.
+                    nwg::Event::OnTimerTick => dock.refresh_guest(),
                     _ => {}
                 }
             },
