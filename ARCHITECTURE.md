@@ -48,7 +48,7 @@ red before the mistake ships.
 | `droiddock-core` | the `Engine` trait, the report types, `config.txt` read/validate/rewrite, a binary-XML APK manifest reader, a `FakeEngine` for tests | real, tested |
 | `droiddock-layout` | where every control goes, as plain numbers | real, tested |
 | `droiddock-backends` | picks a backend by name | real, tested |
-| `droiddock-qemu` | the shipped backend: process handling, probe, boot, stop, install | real, tested against stub processes |
+| `droiddock-qemu` | the shipped backend: the boot path, adb, probe, stop, install | real, tested against a scripted machine |
 | `droiddock-native` | the stub backend | stub, tested |
 | `droiddock-dex` | the preserved from-zero DEX runtime | kept, not wired in, see its STATUS.md |
 | `droiddock-app` | the window | builds, never run |
@@ -56,6 +56,32 @@ red before the mistake ships.
 `droiddock-dex` is its own crate for a reason: it is a research artifact, it has its own limits
 documented in `crates/droiddock-dex/STATUS.md`, and nothing in the product depends on it. If it
 one day runs a real app, it becomes a backend. Until then it stays out of the window's way.
+
+## The boot path, and why it has a fake machine
+
+The Rust backend no longer calls the PowerShell engine script. It does the work itself, in this
+order, and each step is a sentence the window can print:
+
+1. **Preflight.** QEMU, its firmware files, an Android image, a usable port, adb, the apps folder,
+   the picture helper. Anything missing is named with what to do about it, and a missing item
+   stops the boot before anything is started.
+2. **Already running?** A process id from the last run, checked for liveness. A second click on
+   Start does not start a second guest.
+3. **Spawn.** The same QEMU argument list the engine script used: `q35`, `-cpu max`,
+   `-accel tcg,thread=multi`, the port forwarded to `127.0.0.1`, `-display sdl`, the image as a
+   cdrom, the serial log to a file. The process id goes into `engine\guest.pid`.
+4. **Four seconds later.** If the process is gone, the boot fails with the last lines from the
+   serial log, not with "something went wrong".
+5. **Status.** Running but not answering adb is `Starting`, not `Running`. A running guest with no
+   adb is not called reachable.
+6. **adb.** Install and open go through `adb -s 127.0.0.1:<port>`, and Android's own refusal is
+   quoted back rather than translated into a guess.
+
+Every one of those effects goes through one trait, `System`: files, processes, PATH, sleeping.
+`crates/droiddock-qemu/src/fake_system.rs` is a scripted machine, and
+`crates/droiddock-qemu/tests/boot.rs` drives the whole path against it - fifteen tests, no
+emulator, no Windows, no guest. That is the only way this path can be checked on a Linux box, and
+it is why the code was shaped this way.
 
 ## Why the layout is its own crate
 
@@ -82,3 +108,8 @@ Nothing in this directory has ever been executed on Windows. There is no Windows
 Wine here. Everything claimed about the window is a build-time fact: it compiles for
 `x86_64-pc-windows-gnu`, it links statically, and the result is a PE32+ GUI-subsystem executable.
 The first person to double-click it will be the first person to see it.
+
+The same goes for the boot path: the order of events and every sentence are tested, but no QEMU
+process has ever been started by this code, because there is nothing here that can run one. The
+first real boot happens on the owner's PC. When it happens, what the window says is the evidence,
+and the serial log in `engine\serial.log` is the record.

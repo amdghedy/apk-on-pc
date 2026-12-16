@@ -7,4 +7,3 @@ description = "The bundled-emulator backend: starts QEMU, talks to adb, and hide
 
 [dependencies]
 droiddock-core = { path = "../droiddock-core" }
-serde_json = "1"

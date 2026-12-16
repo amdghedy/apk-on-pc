@@ -1,0 +1,226 @@
+//! A machine that is not a machine: a scripted filesystem and process table for the tests.
+
+use crate::system::System;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spawned {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+#[derive(Default)]
+pub struct FakeSystem {
+    pub files: RefCell<HashMap<PathBuf, String>>,
+    pub dirs: RefCell<HashMap<PathBuf, Vec<PathBuf>>>,
+    pub alive: RefCell<HashSet<u32>>,
+    pub spawns: RefCell<Vec<Spawned>>,
+    pub spawn_answer: RefCell<VecDeque<Result<u32, String>>>,
+    pub runs: RefCell<Vec<(PathBuf, Vec<String>)>>,
+    pub run_answer: RefCell<VecDeque<Result<(i32, String), String>>>,
+    pub kills: RefCell<Vec<u32>>,
+    /// When set, a started program is not left running: it dies before the grace period ends.
+    pub dies_on_spawn: std::cell::Cell<bool>,
+    /// Files a program writes as soon as it starts, such as the guest's serial log.
+    pub on_spawn: RefCell<Vec<(PathBuf, String)>>,
+    /// Folders that stand in for PATH.
+    pub path_entries: RefCell<Vec<PathBuf>>,
+    pub sleeps: RefCell<Vec<u64>>,
+}
+
+impl FakeSystem {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A file with content, plus the folder entries a directory listing would show.
+    pub fn with_file(self, path: &str, text: &str) -> Self {
+        self.files.borrow_mut().insert(PathBuf::from(path), text.to_string());
+        self.with_entry(path)
+    }
+
+    /// An empty file, for binaries and images where only its existence matters.
+    pub fn with_empty_file(self, path: &str) -> Self {
+        self.with_file(path, "")
+    }
+
+    /// A name that shows up when its folder is listed.
+    pub fn with_entry(self, path: &str) -> Self {
+        let path = PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            self.dirs
+                .borrow_mut()
+                .entry(parent.to_path_buf())
+                .or_default()
+                .push(path);
+        }
+        self
+    }
+
+    pub fn with_alive(self, pid: u32) -> Self {
+        self.alive.borrow_mut().insert(pid);
+        self
+    }
+
+    /// What the next `spawn` returns.
+    pub fn answer_spawn(self, answer: Result<u32, String>) -> Self {
+        self.spawn_answer.borrow_mut().push_back(answer);
+        self
+    }
+
+    /// A program that starts and is gone by the time anyone looks.
+    pub fn dies_on_spawn(self) -> Self {
+        self.dies_on_spawn.set(true);
+        self
+    }
+
+    /// A file the started program writes immediately.
+    pub fn writes_on_spawn(self, path: &str, text: &str) -> Self {
+        self.on_spawn
+            .borrow_mut()
+            .push((PathBuf::from(path), text.to_string()));
+        self
+    }
+
+    /// What the next `run` returns.
+    pub fn answer_run(self, answer: Result<(i32, String), String>) -> Self {
+        self.run_answer.borrow_mut().push_back(answer);
+        self
+    }
+
+    pub fn spawn_count(&self) -> usize {
+        self.spawns.borrow().len()
+    }
+
+    pub fn last_spawn(&self) -> Option<Spawned> {
+        self.spawns.borrow().last().cloned()
+    }
+
+    pub fn run_count(&self) -> usize {
+        self.runs.borrow().len()
+    }
+}
+
+impl System for FakeSystem {
+    fn exists(&self, path: &Path) -> bool {
+        self.files.borrow().contains_key(path)
+            || self.dirs.borrow().contains_key(path)
+            || self.dirs.borrow().values().any(|names| names.iter().any(|name| name == path))
+    }
+
+    fn read_text(&self, path: &Path) -> Option<String> {
+        self.files.borrow().get(path).cloned()
+    }
+
+    fn write_text(&self, path: &Path, text: &str) -> Result<(), String> {
+        self.files.borrow_mut().insert(path.to_path_buf(), text.to_string());
+        Ok(())
+    }
+
+    fn remove(&self, path: &Path) {
+        self.files.borrow_mut().remove(path);
+    }
+
+    fn list_dir(&self, path: &Path) -> Vec<PathBuf> {
+        self.dirs.borrow().get(path).cloned().unwrap_or_default()
+    }
+
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        self.files.borrow().get(path).map(|text| text.len() as u64)
+    }
+
+    fn is_alive(&self, pid: u32) -> bool {
+        self.alive.borrow().contains(&pid)
+    }
+
+    fn kill(&self, pid: u32) -> Result<(), String> {
+        self.kills.borrow_mut().push(pid);
+        self.alive.borrow_mut().remove(&pid);
+        Ok(())
+    }
+
+    fn spawn(&self, program: &Path, args: &[String], cwd: &Path) -> Result<u32, String> {
+        self.spawns.borrow_mut().push(Spawned {
+            program: program.to_path_buf(),
+            args: args.to_vec(),
+            cwd: cwd.to_path_buf(),
+        });
+        for (path, text) in self.on_spawn.borrow().iter() {
+            self.files.borrow_mut().insert(path.clone(), text.clone());
+        }
+        let answer = match self.spawn_answer.borrow_mut().pop_front() {
+            Some(answer) => answer,
+            None => Ok(4242),
+        };
+        // A process that was just started is running until something says otherwise.
+        if let Ok(pid) = &answer {
+            if !self.dies_on_spawn.get() {
+                self.alive.borrow_mut().insert(*pid);
+            }
+        }
+        answer
+    }
+
+    fn run(&self, program: &Path, args: &[String]) -> Result<(i32, String), String> {
+        self.runs.borrow_mut().push((program.to_path_buf(), args.to_vec()));
+        match self.run_answer.borrow_mut().pop_front() {
+            Some(answer) => answer,
+            None => Ok((0, String::new())),
+        }
+    }
+
+    fn find_on_path(&self, name: &str) -> Option<PathBuf> {
+        self.path_entries
+            .borrow()
+            .iter()
+            .map(|folder| folder.join(name))
+            .find(|candidate| self.files.borrow().contains_key(candidate))
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        self.sleeps.borrow_mut().push(ms);
+    }
+}
+
+/// So a test can hand the engine a machine and still read its records afterwards.
+impl System for std::rc::Rc<FakeSystem> {
+    fn exists(&self, path: &Path) -> bool {
+        (**self).exists(path)
+    }
+    fn read_text(&self, path: &Path) -> Option<String> {
+        (**self).read_text(path)
+    }
+    fn write_text(&self, path: &Path, text: &str) -> Result<(), String> {
+        (**self).write_text(path, text)
+    }
+    fn remove(&self, path: &Path) {
+        (**self).remove(path)
+    }
+    fn list_dir(&self, path: &Path) -> Vec<PathBuf> {
+        (**self).list_dir(path)
+    }
+    fn file_size(&self, path: &Path) -> Option<u64> {
+        (**self).file_size(path)
+    }
+    fn is_alive(&self, pid: u32) -> bool {
+        (**self).is_alive(pid)
+    }
+    fn kill(&self, pid: u32) -> Result<(), String> {
+        (**self).kill(pid)
+    }
+    fn spawn(&self, program: &Path, args: &[String], cwd: &Path) -> Result<u32, String> {
+        (**self).spawn(program, args, cwd)
+    }
+    fn run(&self, program: &Path, args: &[String]) -> Result<(i32, String), String> {
+        (**self).run(program, args)
+    }
+    fn find_on_path(&self, name: &str) -> Option<PathBuf> {
+        (**self).find_on_path(name)
+    }
+    fn sleep_ms(&self, ms: u64) {
+        (**self).sleep_ms(ms);
+    }
+}

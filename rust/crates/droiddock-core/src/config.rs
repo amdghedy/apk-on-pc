@@ -9,11 +9,13 @@ pub struct Config {
     pub cores: u32,
     pub port: u16,
     pub image: String,
+    /// Where adb lives, if the user pointed at it. Empty means "look in the usual places".
+    pub adb: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { memory_mb: 3072, cores: 4, port: 5555, image: String::new() }
+        Self { memory_mb: 3072, cores: 4, port: 5555, image: String::new(), adb: String::new() }
     }
 }
 
@@ -62,6 +64,7 @@ impl Config {
                     }
                 }
                 "iso" => config.image = value.to_string(),
+                "adb" => config.adb = value.to_string(),
                 _ => {}
             }
         }
@@ -139,11 +142,12 @@ mod tests {
 
     #[test]
     fn reads_values_and_ignores_comments() {
-        let config = Config::parse("# a comment\nmemory=2048\ncores=2\nport=5556\niso=bliss.iso\n");
+        let config = Config::parse("# a comment\nmemory=2048\ncores=2\nport=5556\niso=bliss.iso\nadb=C:\\tools\\adb.exe\n");
         assert_eq!(config.memory_mb, 2048);
         assert_eq!(config.cores, 2);
         assert_eq!(config.port, 5556);
         assert_eq!(config.image, "bliss.iso");
+        assert_eq!(config.adb, r"C:\tools\adb.exe");
     }
 
     #[test]

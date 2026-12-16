@@ -1,0 +1,289 @@
+//! The boot path, driven end to end against a scripted machine.
+//!
+//! Nothing here needs an emulator, a Windows machine or a guest. What it proves is the order of
+//! events and the sentences: what is refused, what is spawned, what is written, and what the
+//! window is told.
+
+use droiddock_core::engine::{Engine, GuestState, ItemState};
+use droiddock_core::EnginePaths;
+use droiddock_qemu::fake_system::FakeSystem;
+use droiddock_qemu::system::System;
+use droiddock_qemu::QemuEngine;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const ENGINE_DIR: &str = "/dd/engine";
+
+fn paths() -> EnginePaths {
+    EnginePaths::new(ENGINE_DIR, "/dd/images")
+}
+
+/// A product folder with everything in place.
+fn ready_machine() -> FakeSystem {
+    FakeSystem::new()
+        .with_empty_file("/dd/qemu/qemu-system-x86_64.exe")
+        .with_empty_file("/dd/qemu/share/bios-256k.bin")
+        .with_empty_file("/dd/bliss.iso")
+        .with_empty_file("/dd/platform-tools/adb.exe")
+        .with_file("/dd/engine/config.txt", "iso=bliss.iso\nmemory=3072\ncores=4\nport=5555\n")
+        .with_entry("/dd/apks/termux.apk")
+        .with_entry("/dd/apkpc-helper.apk")
+}
+
+fn engine_with(machine: &Rc<FakeSystem>) -> QemuEngine {
+    QemuEngine::new(paths(), Box::new(machine.clone()))
+}
+
+#[test]
+fn an_empty_folder_says_what_is_missing_and_refuses_to_boot() {
+    let machine = Rc::new(FakeSystem::new());
+    let engine = engine_with(&machine);
+
+    let report = engine.probe();
+    assert!(!report.installed);
+    let missing: Vec<&str> = report
+        .items
+        .iter()
+        .filter(|item| item.state == ItemState::Missing)
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(missing, vec!["qemu", "qemushare", "iso"]);
+
+    let error = engine.boot().unwrap_err().sentence();
+    assert!(error.starts_with("Cannot start Android yet."), "{error}");
+    assert!(error.contains("QEMU: not found at"), "{error}");
+    assert!(error.contains("Android image: no .iso file"), "{error}");
+    assert_eq!(machine.spawn_count(), 0, "nothing may be started when the check fails");
+}
+
+#[test]
+fn a_ready_folder_boots_and_writes_the_process_id() {
+    let machine = Rc::new(ready_machine());
+    let engine = engine_with(&machine);
+
+    let report = engine.boot().expect("it should boot");
+    assert!(report.detail.as_str().contains("Android is starting"), "{}", report.detail.as_str());
+    assert_eq!(machine.spawn_count(), 1);
+    assert_eq!(machine.sleeps.borrow().as_slice(), &[4000]);
+    let pid_file = machine.read_text(&PathBuf::from("/dd/engine/guest.pid"));
+    assert_eq!(pid_file.as_deref(), Some("4242\n"));
+}
+
+#[test]
+fn the_argument_list_is_the_one_the_engine_script_used() {
+    let machine = Rc::new(ready_machine());
+    let engine = engine_with(&machine);
+
+    engine.boot().expect("it should boot");
+
+    let spawned = machine.last_spawn().expect("nothing was spawned");
+    let args = spawned.args.join(" ");
+    for expected in [
+        "-name DroidDock guest",
+        "-machine q35",
+        "-cpu max",
+        "-smp 4",
+        "-m 3072",
+        "-accel tcg,thread=multi",
+        "-device e1000,netdev=n0",
+        "-netdev user,id=n0,hostfwd=tcp:127.0.0.1:5555-:5555",
+        "-display sdl",
+        "-audiodev none",
+        "-rtc base=utc",
+        "-L /dd/qemu/share",
+        "-cdrom /dd/bliss.iso",
+        "-boot d",
+        "-serial file:/dd/engine/serial.log",
+    ] {
+        assert!(args.contains(expected), "missing {expected} in {args}");
+    }
+    assert_eq!(spawned.program, PathBuf::from("/dd/qemu/qemu-system-x86_64.exe"));
+    assert_eq!(spawned.cwd, PathBuf::from(ENGINE_DIR));
+}
+
+#[test]
+fn a_guest_that_dies_at_once_is_reported_with_its_last_words() {
+    let machine = Rc::new(
+        ready_machine()
+            .writes_on_spawn("/dd/engine/serial.log", "Booting\nKernel panic - not syncing: no usable memory\n")
+            .answer_spawn(Ok(777))
+            .dies_on_spawn(),
+    );
+    let engine = engine_with(&machine);
+
+    let error = engine.boot().unwrap_err().sentence();
+    assert!(error.contains("stopped straight away"), "{error}");
+    assert!(error.contains("Kernel panic"), "{error}");
+    assert!(
+        machine.read_text(&PathBuf::from("/dd/engine/guest.pid")).is_none(),
+        "a dead guest must not leave a pid file behind"
+    );
+}
+
+#[test]
+fn a_failed_spawn_is_reported_rather_than_swallowed() {
+    let machine = Rc::new(ready_machine().answer_spawn(Err("permission denied".to_string())));
+    let engine = engine_with(&machine);
+
+    let error = engine.boot().unwrap_err().sentence();
+    assert!(error.contains("Windows would not start QEMU"), "{error}");
+    assert!(error.contains("permission denied"), "{error}");
+}
+
+#[test]
+fn a_guest_already_running_is_not_started_twice() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242),
+    );
+    let engine = engine_with(&machine);
+
+    let report = engine.boot().expect("already running is not an error");
+    assert!(report.detail.as_str().contains("already running"), "{}", report.detail.as_str());
+    assert_eq!(machine.spawn_count(), 0);
+}
+
+#[test]
+fn status_tells_the_three_states_apart() {
+    let idle = Rc::new(ready_machine());
+    assert_eq!(engine_with(&idle).status().state, GuestState::NotRunning);
+
+    // Running, but adb has not seen it yet.
+    let starting = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((0, "offline".to_string()))),
+    );
+    assert_eq!(engine_with(&starting).status().state, GuestState::Starting);
+
+    // Running and answering.
+    let running = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((0, "device".to_string()))),
+    );
+    let status = engine_with(&running).status();
+    assert_eq!(status.state, GuestState::Running);
+    assert!(status.detail.as_str().contains("4242"), "{}", status.detail.as_str());
+}
+
+#[test]
+fn a_running_guest_without_adb_is_not_claimed_to_be_reachable() {
+    let machine = Rc::new(
+        FakeSystem::new()
+            .with_empty_file("/dd/qemu/qemu-system-x86_64.exe")
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242),
+    );
+    let status = engine_with(&machine).status();
+    assert_eq!(status.state, GuestState::Starting);
+    assert!(status.detail.as_str().contains("adb is missing"), "{}", status.detail.as_str());
+}
+
+#[test]
+fn stopping_kills_the_guest_and_forgets_it() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242),
+    );
+    let engine = engine_with(&machine);
+
+    engine.stop().expect("stop should work");
+    assert_eq!(machine.kills.borrow().as_slice(), &[4242]);
+    assert!(machine.read_text(&PathBuf::from("/dd/engine/guest.pid")).is_none());
+    assert_eq!(engine.status().state, GuestState::NotRunning);
+
+    // Stopping something that is not running is not an error.
+    engine.stop().expect("stopping twice is fine");
+}
+
+#[test]
+fn installing_needs_a_running_guest() {
+    let machine = Rc::new(
+        FakeSystem::new()
+            .with_empty_file("/dd/platform-tools/adb.exe")
+            .with_entry("/dd/apks/termux.apk"),
+    );
+    let error = engine_with(&machine)
+        .install_apk(&PathBuf::from("/dd/apks/termux.apk"))
+        .unwrap_err()
+        .sentence();
+    assert!(error.contains("not running"), "{error}");
+}
+
+#[test]
+fn installing_without_adb_says_where_to_get_it() {
+    let machine = Rc::new(FakeSystem::new().with_entry("/dd/apks/termux.apk"));
+    let error = engine_with(&machine)
+        .install_apk(&PathBuf::from("/dd/apks/termux.apk"))
+        .unwrap_err()
+        .sentence();
+    assert!(error.contains("adb.exe was not found"), "{error}");
+}
+
+#[test]
+fn installing_passes_the_apk_to_adb_and_believes_its_answer() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((0, "Performing Streamed Install\nSuccess".to_string()))),
+    );
+    let report = engine_with(&machine)
+        .install_apk(&PathBuf::from("/dd/apks/termux.apk"))
+        .expect("it should install");
+    assert!(report.detail.as_str().contains("termux.apk"), "{}", report.detail.as_str());
+
+    let calls = machine.runs.borrow();
+    let install = calls.last().expect("no adb call");
+    assert!(install.1.contains(&"install".to_string()));
+    assert!(install.1.contains(&"/dd/apks/termux.apk".to_string()));
+}
+
+#[test]
+fn a_refused_install_quotes_android_rather_than_inventing_a_reason() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((1, "Failure [INSTALL_FAILED_NO_MATCHING_ABIS]".to_string()))),
+    );
+    let error = engine_with(&machine)
+        .install_apk(&PathBuf::from("/dd/apks/termux.apk"))
+        .unwrap_err()
+        .sentence();
+    assert!(error.contains("INSTALL_FAILED_NO_MATCHING_ABIS"), "{error}");
+}
+
+#[test]
+fn opening_an_app_asks_android_to_start_that_component() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "Starting: Intent".to_string()))),
+    );
+    engine_with(&machine)
+        .open_app("com.termux", "com.termux.app.TermuxActivity")
+        .expect("it should open");
+    let calls = machine.runs.borrow();
+    let last = calls.last().expect("no adb call");
+    assert!(last.1.contains(&"shell".to_string()));
+    assert!(last.1.contains(&"com.termux/com.termux.app.TermuxActivity".to_string()));
+}
+
+#[test]
+fn a_bad_port_stops_the_boot_before_anything_is_spawned() {
+    let machine = Rc::new(ready_machine().with_file("/dd/engine/config.txt", "iso=bliss.iso\nport=80\n"));
+    let error = engine_with(&machine).boot().unwrap_err().sentence();
+    assert!(error.contains("Port"), "{error}");
+    assert_eq!(machine.spawn_count(), 0);
+}

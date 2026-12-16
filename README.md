@@ -15,6 +15,18 @@ image and mode summary along the bottom. A real capture follows once it has been
 Windows; until then this file is the drawing, and whoever runs it first should replace
 `docs/apps-screen.png` with a capture and delete this sentence.
 
+## Two builds, and which one to run
+
+There are two programs in this repository, and they share the same engine folder, the same
+`engine\config.txt`, the same `apks` folder and the same QEMU arguments.
+
+- **`app\` - the PowerShell build.** Complete today: the window, the Store, the engine installer,
+  and 78 checks that pass offline in a fresh clone. If anything below disappoints, this is the
+  one to fall back to.
+- **`rust\` - the Rust build.** One small `.exe`, no PowerShell in the path. It starts Android
+  itself, but the Store and the engine download are not ported yet. Build instructions are in
+  [docs/RUST-BUILD.md](docs/RUST-BUILD.md); the design is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## What it does
 
 - Starts an Android guest in QEMU from a portable folder that sits next to the app.
