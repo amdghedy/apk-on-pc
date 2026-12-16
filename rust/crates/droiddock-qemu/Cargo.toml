@@ -7,4 +7,5 @@ description = "The bundled-emulator backend: starts QEMU, talks to adb, and hide
 
 [dependencies]
 droiddock-core = { path = "../droiddock-core" }
+droiddock-stream = { path = "../droiddock-stream" }
 zip = { version = "2", default-features = false, features = ["deflate"] }

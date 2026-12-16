@@ -9,6 +9,7 @@
 //! calls. What changes is that it is Rust now, with no PowerShell in the path.
 
 pub mod fake_system;
+pub mod link;
 pub mod system;
 
 use droiddock_core::engine::{

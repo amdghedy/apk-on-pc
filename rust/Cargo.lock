@@ -122,6 +122,7 @@ name = "droiddock-qemu"
 version = "0.2.0"
 dependencies = [
  "droiddock-core",
+ "droiddock-stream",
  "zip",
 ]
 
