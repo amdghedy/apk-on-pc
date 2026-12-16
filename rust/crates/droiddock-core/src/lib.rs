@@ -15,6 +15,7 @@ pub mod fake;
 pub use apk::{ApkInfo, ManifestError};
 pub use config::{Config, ConfigError};
 pub use engine::{
+    StreamPlan,
     BootReport, Capabilities, Engine, EngineError, EngineKind, EngineReport, GuestState,
     GuestStatus, InstallReport, ItemState, PreflightItem,
 };

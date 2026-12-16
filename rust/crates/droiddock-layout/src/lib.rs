@@ -78,6 +78,7 @@ pub const STORE_STATUS: Rect = Rect::new(CONTENT_X, 578, 620, 18);
 pub const STORE_INSTALL: Rect = Rect::new(CONTENT_X + CONTENT_W - 110, 570, 110, 32);
 pub const ADD_APK: Rect = Rect::new(CONTENT_X + CONTENT_W - 110, 20, 110, 32);
 pub const OPEN_APP: Rect = Rect::new(ADD_APK.x - 130, ADD_APK.y, 120, ADD_APK.h);
+pub const OWN_WINDOW: Rect = Rect::new(OPEN_APP.x - 130, OPEN_APP.y, 120, OPEN_APP.h);
 
 /// Everything the window draws, for the checks below.
 pub fn all_rects() -> Vec<(&'static str, Rect)> {
@@ -91,6 +92,7 @@ pub fn all_rects() -> Vec<(&'static str, Rect)> {
     rects.push(("store install", STORE_INSTALL));
     rects.push(("add apk", ADD_APK));
     rects.push(("open app", OPEN_APP));
+    rects.push(("own window", OWN_WINDOW));
     rects
 }
 
@@ -132,6 +134,10 @@ pub fn problems() -> Vec<String> {
         out.push("the Open button runs into the Add APK button".to_string());
     }
 
+    if OWN_WINDOW.overlaps(&OPEN_APP) {
+        out.push("the Own window button runs into the Open button".to_string());
+    }
+
     if STORE_STATUS.overlaps(&STORE_INSTALL) {
         out.push("the store status line runs into the Install button".to_string());
     }
@@ -165,9 +171,12 @@ mod tests {
     }
 
     #[test]
-    fn the_two_app_buttons_do_not_touch() {
+    fn the_three_app_buttons_do_not_touch() {
         assert!(!OPEN_APP.overlaps(&ADD_APK));
         assert!(OPEN_APP.right() < ADD_APK.x);
+        assert!(!OWN_WINDOW.overlaps(&OPEN_APP));
+        assert!(OWN_WINDOW.right() < OPEN_APP.x);
+        assert!(OWN_WINDOW.x >= CONTENT_X);
     }
 
     #[test]

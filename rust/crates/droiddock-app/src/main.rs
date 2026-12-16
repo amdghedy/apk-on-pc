@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 mod ui;
+mod viewer;
 
 use ui::{Dock, View};
 
@@ -148,6 +149,8 @@ impl Dock {
             self.add_apk();
         } else if handle == self.btn_open_app.handle {
             self.open_selected_app();
+        } else if handle == self.btn_own_window.handle {
+            self.open_own_window();
         } else if handle == self.btn_save_settings.handle {
             self.save_settings();
         } else if handle == self.btn_store_search.handle || handle == self.btn_store_import.handle {
@@ -275,6 +278,66 @@ impl Dock {
         match self.engine.open_app(&info.package, &info.launch_activity) {
             Ok(()) => self.message(&format!("Asked Android to open {}.", info.package)),
             Err(error) => self.message(&error.sentence()),
+        }
+    }
+
+    /// Show the chosen app in a window of its own, decoded here, rather than in the guest.
+    /// Everything this needs is asked for in order, and every refusal is a sentence.
+    fn open_own_window(&self) {
+        let Some(row) = self.apps_list.selected_item() else {
+            self.message("Choose an app in the list first.");
+            return;
+        };
+        let path = self.app_paths.borrow().get(row).cloned();
+        let Some(path) = path else {
+            self.message("That row does not point at a file any more. Press + Add APK again.");
+            return;
+        };
+        let info = match droiddock_core::apk::read_apk(&path) {
+            Ok(info) => info,
+            Err(error) => {
+                self.message(&format!("I could not read the manifest in {}: {error}", path.display()));
+                return;
+            }
+        };
+        if !info.can_open() {
+            self.message(&format!(
+                "{} has no launcher screen, so there is nothing to open. It may be a library or a service.",
+                info.package
+            ));
+            return;
+        }
+        if !self.engine.status().is_running() {
+            self.message(
+                "Android is not running yet, so there is nothing to show in its own window. Press Start, then try again.",
+            );
+            return;
+        }
+        let plan = match self.engine.app_stream_plan() {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.message(&error.sentence());
+                return;
+            }
+        };
+        // The app has to be running in the guest for the helper to capture it.
+        if let Err(error) = self.engine.open_app(&info.package, &info.launch_activity) {
+            self.message(&format!(
+                "{} could not be started in Android, so its own window was not opened: {}",
+                info.package,
+                error.sentence()
+            ));
+            return;
+        }
+        self.message(&format!(
+            "Showing {} in its own window. Android keeps running behind it: press Open in Android to see the same app there.",
+            info.package
+        ));
+        let sentence = crate::viewer::show(plan, &format!("{} - Run APKPC", info.package));
+        if sentence.is_empty() {
+            self.message(&format!("The window for {} was closed.", info.package));
+        } else {
+            self.message(&sentence);
         }
     }
 

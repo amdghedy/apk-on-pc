@@ -74,6 +74,7 @@ dependencies = [
  "droiddock-backends",
  "droiddock-core",
  "droiddock-layout",
+ "droiddock-stream",
  "native-windows-gui",
 ]
 
@@ -85,6 +86,7 @@ dependencies = [
  "droiddock-mf",
  "droiddock-native",
  "droiddock-qemu",
+ "droiddock-stream",
 ]
 
 [[package]]

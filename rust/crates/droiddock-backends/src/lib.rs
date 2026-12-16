@@ -40,9 +40,57 @@ pub fn chosen(paths: EnginePaths) -> Box<dyn Engine> {
 /// rather than a silent downgrade.
 pub fn per_app_window() -> Result<(), String> {
     if droiddock_mf::available() {
-        Err("the decoder is present, but the per-app window is not wired up in this build yet".to_string())
+        Ok(())
     } else {
         Err(droiddock_mf::unavailable_reason())
+    }
+}
+
+/// The real link for one app's frames, built from the plan the window carries. Only this crate
+/// knows that a link is adb and a socket.
+pub fn stream_link(plan: &droiddock_core::StreamPlan) -> Box<dyn droiddock_stream::Link> {
+    Box::new(droiddock_qemu::link::AdbLink::for_product(
+        Box::new(droiddock_qemu::system::RealSystem),
+        plan.adb.clone(),
+        plan.port,
+    ))
+}
+
+/// A decoder for the per-app window, or the sentence explaining why there is none.
+pub fn decoder(width: u32, height: u32, fps: u32) -> Result<Box<dyn droiddock_stream::Decoder>, String> {
+    #[cfg(windows)]
+    {
+        let inner = droiddock_mf::mf_raw::RawDecoder::open(width, height, fps)
+            .map_err(|error| error.sentence())?;
+        Ok(Box::new(WindowsDecoder { inner }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (width, height, fps);
+        Err("this build was not made for Windows".to_string())
+    }
+}
+
+/// The Media Foundation decoder, presented as the stream crate's decoder: NV12 in, BGRA out,
+/// because the window blits a 32-bit bitmap.
+#[cfg(windows)]
+struct WindowsDecoder {
+    inner: droiddock_mf::mf_raw::RawDecoder,
+}
+
+#[cfg(windows)]
+impl droiddock_stream::Decoder for WindowsDecoder {
+    fn decode(&mut self, sample: &[u8]) -> Result<Vec<droiddock_stream::Picture>, String> {
+        use droiddock_mf::VideoDecoder as _;
+        let frames = self.inner.decode(sample, false).map_err(|error| error.sentence())?;
+        Ok(frames
+            .into_iter()
+            .map(|frame| droiddock_stream::Picture {
+                width: frame.width,
+                height: frame.height,
+                pixels: droiddock_mf::nv12::to_bgra(&frame.nv12, frame.width, frame.height),
+            })
+            .collect())
     }
 }
 

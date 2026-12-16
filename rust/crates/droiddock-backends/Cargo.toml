@@ -10,3 +10,4 @@ droiddock-core = { path = "../droiddock-core" }
 droiddock-qemu = { path = "../droiddock-qemu" }
 droiddock-native = { path = "../droiddock-native" }
 droiddock-mf = { path = "../droiddock-mf" }
+droiddock-stream = { path = "../droiddock-stream" }

@@ -149,8 +149,36 @@ pub trait Engine {
     /// Open an installed app by package and activity.
     fn open_app(&self, package: &str, activity: &str) -> Result<(), EngineError>;
 
+    /// Where one app's frames can be collected, if this backend can do that at all. Plain data on
+    /// purpose: the window carries it to the thread that reads the socket, and never learns what
+    /// adb is or which port the guest is on.
+    fn app_stream_plan(&self) -> Result<StreamPlan, EngineError>;
+
     /// Where this backend keeps its files, so the window can show a folder.
     fn paths(&self) -> &EnginePaths;
+}
+
+/// Everything needed to open one app's frames, and nothing that ties the window to a backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamPlan {
+    /// The adb that can reach the guest.
+    pub adb: std::path::PathBuf,
+    /// The port the guest's helper answers on, already forwarded.
+    pub port: u16,
+    /// The guest screen to ask the helper for, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// The guest's density, which the helper uses to size app widgets.
+    pub dpi: u32,
+    /// Frames a second to ask for.
+    pub fps: u32,
+}
+
+impl StreamPlan {
+    /// What to ask for when the guest cannot say how big its screen is.
+    pub fn fallback(adb: std::path::PathBuf, port: u16) -> Self {
+        Self { adb, port, width: 720, height: 1280, dpi: 320, fps: 30 }
+    }
 }
 
 /// A failure the window can print as it stands.

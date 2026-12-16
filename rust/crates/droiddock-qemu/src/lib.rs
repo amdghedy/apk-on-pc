@@ -14,7 +14,7 @@ pub mod system;
 
 use droiddock_core::engine::{
     BootReport, Capabilities, Engine, EngineError, EngineKind, EngineReport, GuestState,
-    GuestStatus, InstallReport, ItemState, PreflightItem,
+    GuestStatus, InstallReport, ItemState, PreflightItem, StreamPlan,
 };
 use droiddock_core::{Config, EnginePaths, Message};
 use std::path::{Path, PathBuf};
@@ -176,6 +176,38 @@ impl QemuEngine {
         self.system
             .find_on_path("adb.exe")
             .or_else(|| self.system.find_on_path("adb"))
+    }
+
+    /// The guest's own screen, asked of the guest. Falls back to a common phone size when adb
+    /// will not answer, so a window can still open instead of refusing.
+    fn guest_screen(&self, adb: &Path) -> (u32, u32, u32) {
+        let address = self.address();
+        let ask = |what: &str| -> Option<String> {
+            let (_, out) = self
+                .system
+                .run(adb, &["-s".to_string(), address.clone(), "shell".to_string(), what.to_string()])
+                .ok()?;
+            Some(out)
+        };
+        let size = ask("wm size").and_then(|text| {
+            text.lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter_map(|(_, value)| {
+                    let (w, h) = value.trim().split_once('x')?;
+                    Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
+                })
+                .last()
+        });
+        let dpi = ask("wm density").and_then(|text| {
+            text.lines()
+                .filter_map(|line| line.split_once(':'))
+                .filter_map(|(_, value)| value.trim().parse::<u32>().ok())
+                .last()
+        });
+        match size {
+            Some((w, h)) if w > 0 && h > 0 => (w, h, dpi.unwrap_or(320)),
+            _ => (720, 1280, dpi.unwrap_or(320)),
+        }
     }
 
     fn guest_pid(&self) -> Option<u32> {
@@ -657,6 +689,22 @@ impl Engine for QemuEngine {
                 "The engine is in place: {written} files unpacked into qemu\\. Starting Android for the first time still takes several minutes."
             )),
         })
+    }
+
+    fn app_stream_plan(&self) -> Result<StreamPlan, EngineError> {
+        let Some(adb) = self.adb() else {
+            return Err(EngineError::refused(
+                "adb.exe was not found, so an app cannot be shown in its own window yet.",
+            ));
+        };
+        if self.guest_pid().is_none() {
+            return Err(EngineError::refused(
+                "Android is not running, so there is no app to show yet.",
+            ));
+        }
+        let port = self.config().port;
+        let (width, height, dpi) = self.guest_screen(&adb);
+        Ok(StreamPlan { adb, port, width, height, dpi, fps: 30 })
     }
 
     fn paths(&self) -> &EnginePaths {

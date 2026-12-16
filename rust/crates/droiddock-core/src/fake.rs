@@ -3,7 +3,7 @@
 
 use crate::engine::{
     BootReport, Capabilities, Engine, EngineError, EngineKind, EngineReport, GuestState,
-    GuestStatus, InstallReport, ItemState, PreflightItem,
+    GuestStatus, InstallReport, ItemState, PreflightItem, StreamPlan,
 };
 use crate::{EnginePaths, Message};
 use std::path::Path;
@@ -91,6 +91,10 @@ impl Engine for FakeEngine {
 
     fn install(&self) -> Result<InstallReport, EngineError> {
         Ok(InstallReport { detail: Message::new("The test engine is already in place.") })
+    }
+
+    fn app_stream_plan(&self) -> Result<StreamPlan, EngineError> {
+        Err(EngineError::unsupported("Streaming one app's window"))
     }
 
     fn paths(&self) -> &EnginePaths {

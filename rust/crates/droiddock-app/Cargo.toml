@@ -13,4 +13,5 @@ path = "src/main.rs"
 droiddock-core = { path = "../droiddock-core" }
 droiddock-layout = { path = "../droiddock-layout" }
 droiddock-backends = { path = "../droiddock-backends" }
+droiddock-stream = { path = "../droiddock-stream" }
 native-windows-gui = "1"

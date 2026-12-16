@@ -68,6 +68,7 @@ pub struct Dock {
     pub apps_list: nwg::ListView,
     pub btn_add_apk: nwg::Button,
     pub btn_open_app: nwg::Button,
+    pub btn_own_window: nwg::Button,
     /// The APK behind each row, in row order.
     pub app_paths: std::cell::RefCell<Vec<PathBuf>>,
 
@@ -220,6 +221,16 @@ impl Dock {
             .font(Some(&fonts[0]))
             .build(&mut btn_open_app)
             .expect("open app");
+
+        let mut btn_own_window = nwg::Button::default();
+        nwg::Button::builder()
+            .text("Own window")
+            .parent(&window)
+            .position(layout::OWN_WINDOW.as_position())
+            .size(layout::OWN_WINDOW.as_size())
+            .font(Some(&fonts[0]))
+            .build(&mut btn_own_window)
+            .expect("own window");
 
         // ---- Store ------------------------------------------------------
         let heading_store = label("Store", CONTENT_X, 22, 300, 32, 2);
@@ -427,6 +438,7 @@ impl Dock {
             apps_list,
             btn_add_apk,
             btn_open_app,
+            btn_own_window,
             app_paths: std::cell::RefCell::new(Vec::new()),
             heading_store,
             txt_store_note,

@@ -8,7 +8,7 @@
 
 use droiddock_core::engine::{
     BootReport, Capabilities, Engine, EngineError, EngineKind, EngineReport, GuestState,
-    GuestStatus, InstallReport, ItemState, PreflightItem,
+    GuestStatus, InstallReport, ItemState, PreflightItem, StreamPlan,
 };
 use droiddock_core::{EnginePaths, Message};
 use std::path::Path;
@@ -77,6 +77,10 @@ impl Engine for NativeEngine {
     fn install(&self) -> Result<InstallReport, EngineError> {
         // Nothing to download: this backend is code, not a folder of someone else's binaries.
         Ok(InstallReport { detail: Message::new("The native engine needs nothing downloaded.") })
+    }
+
+    fn app_stream_plan(&self) -> Result<StreamPlan, EngineError> {
+        Err(EngineError::unsupported("Streaming one app's window"))
     }
 
     fn paths(&self) -> &EnginePaths {
