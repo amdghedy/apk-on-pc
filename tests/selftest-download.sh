@@ -20,7 +20,8 @@ cp "$PARTS"/*.zip /tmp/parts-bad/
 python3 - "$PARTS" /tmp/parts-bad <<'PY'
 import sys, os, glob
 src, dst = sys.argv[1], sys.argv[2]
-part2 = sorted(glob.glob(os.path.join(dst, 'engine-part2.zip')))[0]
+parts = sorted(glob.glob(os.path.join(dst, '*.zip')))
+part2 = parts[1]
 data = bytearray(open(part2, 'rb').read())
 data[len(data) // 2] ^= 0xFF
 open(part2, 'wb').write(data)

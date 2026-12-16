@@ -18,6 +18,7 @@ import sys
 import zipfile
 
 ROOT_NAME = "qemu"
+PREFIX = os.environ.get("PART_PREFIX", "droiddock-engine")
 
 
 def sha256(path):
@@ -62,7 +63,7 @@ def main():
 
     manifest = []
     for idx, group in enumerate(bins, start=1):
-        name = f"engine-part{idx}.zip"
+        name = f"{PREFIX}-{idx}of{parts}.zip"
         path = os.path.join(outdir, name)
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             for rel, full, _size in group:

@@ -143,7 +143,7 @@ Check 'size formatting' ((Format-Size -Mb 1536) -eq '1.5 GB') ('got: ' + (Format
 
 Write-Host 'the download address'
 $src = Get-EngineSource -Root $ProductRoot
-Check 'source.json lists parts' (@($src.parts).Count -eq 2) ('got: ' + @($src.parts).Count)
+Check 'source.json lists parts' (@($src.parts).Count -ge 2) ('got: ' + @($src.parts).Count)
 Check 'every part has a url and a hash' (
     (@($src.parts) | Where-Object { $_.url -eq '' -or $_.sha256 -eq '' -or $_.bytes -eq 0 }).Count -eq 0)
 Check 'the licence offer is recorded' ($src.source_offer -ne '')
