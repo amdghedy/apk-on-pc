@@ -92,7 +92,9 @@ fn the_argument_list_is_the_one_the_engine_script_used() {
         "-device e1000,netdev=n0,romfile=",
         "-netdev user,id=n0,hostfwd=tcp:127.0.0.1:5555-:5555",
         "-display sdl",
-        "-audiodev none",
+        // An id is required on every audiodev, including the one that means no audio at all:
+        // without it QEMU refuses to start with "Parameter 'id' is missing".
+        "-audiodev none,id=noaudio",
         "-rtc base=utc",
         "-L /dd/qemu/share",
         "-cdrom /dd/bliss.iso",

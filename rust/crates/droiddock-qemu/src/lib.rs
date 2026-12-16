@@ -327,7 +327,8 @@ impl QemuEngine {
                 ),
             ),
             ("-display", "sdl".to_string()),
-            ("-audiodev", "none".to_string()),
+            // Every audiodev needs an id in this QEMU, even the one that means "no audio".
+            ("-audiodev", "none,id=noaudio".to_string()),
             ("-rtc", "base=utc".to_string()),
             ("-L", self.share().display().to_string()),
             ("-cdrom", iso.display().to_string()),
