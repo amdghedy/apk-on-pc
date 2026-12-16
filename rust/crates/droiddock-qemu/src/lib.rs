@@ -545,7 +545,7 @@ impl QemuEngine {
                 "adb",
                 ItemState::Warn,
                 "not found, so apps cannot be installed or opened yet",
-                "Press Get or repair the engine and adb on the Updates page: it fetches Google's platform-tools into the platform-tools folder and checks it against the checksum Google publishes. Or unzip platform-tools-latest-windows.zip from https://dl.google.com/android/repository/platform-tools-latest-windows.zip into this folder yourself.",
+                "Press Get or repair the engine on the Updates page: it also fetches Google's platform-tools into the platform-tools folder and checks it against the checksum Google publishes. Or unzip platform-tools-latest-windows.zip from https://dl.google.com/android/repository/platform-tools-latest-windows.zip into this folder yourself.",
             )),
         }
 
