@@ -149,6 +149,15 @@ pub trait Engine {
     /// Open an installed app by package and activity.
     fn open_app(&self, package: &str, activity: &str) -> Result<(), EngineError>;
 
+    /// Ask Android for a screen of exactly this size, so the picture in an app's own window is
+    /// one pixel to one pixel instead of scaled.
+    fn set_display_size(&self, width: u32, height: u32) -> Result<(), EngineError> {
+        let _ = (width, height);
+        Err(EngineError::refused(
+            "This backend cannot change Android's screen size.",
+        ))
+    }
+
     /// Type text into whatever has focus in the guest.
     ///
     /// This is the half of clipboard sharing that Android allows. Since Android 10 nothing outside

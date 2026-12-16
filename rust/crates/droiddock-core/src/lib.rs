@@ -8,12 +8,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod apk;
+pub mod window_size;
 pub mod clock;
 pub mod config;
 pub mod engine;
 pub mod fake;
 
 pub use apk::{is_apk, ApkInfo, ManifestError};
+pub use window_size::{SizeBook, DEFAULT_SIZE, SIZES};
 pub use config::{Config, ConfigError};
 pub use engine::{
     StreamPlan,

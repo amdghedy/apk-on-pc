@@ -73,7 +73,13 @@ pub fn bmp_bytes(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
 
 /// Show one app's window until the person closes it. Returns the sentence for the main window,
 /// or an empty string when the stream simply ended because the window closed.
-pub fn show(plan: StreamPlan, title: &str) -> String {
+pub fn show(
+    plan: StreamPlan,
+    title: &str,
+    package: &str,
+    book: &droiddock_core::SizeBook,
+    size_note: &str,
+) -> String {
     let (width, height) = (plan.width, plan.height);
     let shared = Arc::new(Shared::default());
     let stop = Arc::new(AtomicBool::new(false));
@@ -100,9 +106,26 @@ pub fn show(plan: StreamPlan, title: &str) -> String {
         .parent(&window)
         .position((10, height as i32 + 18))
         .size((width as i32 - 4, 44))
-        .text("Showing this app in its own window, decoded by Windows. If this window stays black, close it and press Open in Android: the app is installed there too.")
+        .text(&format!(
+            "Showing this app in its own window, decoded by Windows, at {}. Press the size button to change it for this app; the next window uses it. If this window stays black, close it and press Open in Android: the app is installed there too.{size_note}",
+            droiddock_core::window_size::name_of(plan.width, plan.height)
+        ))
         .build(&mut status)
         .expect("status line");
+
+    // The size is one of two, remembered per app. It applies to the next window rather than this
+    // one: changing the guest's screen underneath a running stream would kill it mid-picture.
+    let mut size_button = nwg::Button::default();
+    nwg::Button::builder()
+        .parent(&window)
+        .position((width as i32 - 132, height as i32 + 60))
+        .size((124, 26))
+        .text(&format!("Size: {}", droiddock_core::window_size::name_of(plan.width, plan.height)))
+        .build(&mut size_button)
+        .expect("size button");
+
+    // Both handlers below write into the status line, so it is shared rather than moved into one.
+    let status = std::rc::Rc::new(status);
 
     let mut notice = nwg::Notice::default();
     nwg::Notice::builder()
@@ -152,6 +175,7 @@ pub fn show(plan: StreamPlan, title: &str) -> String {
         // The handler is an Fn, so the bitmap it holds and the "has anything been painted"
         // flag live in a cell beside it. The bitmap has to outlive the control that shows it.
         let held = std::rc::Rc::new(std::cell::RefCell::new((None::<nwg::Bitmap>, false)));
+        let status = status.clone();
         nwg::full_bind_event_handler(&window_handle, move |event, _data, _handle| match event {
             nwg::Event::OnNotice => {
                 let newest = shared.picture.lock().ok().and_then(|mut slot| slot.take());
@@ -186,9 +210,31 @@ pub fn show(plan: StreamPlan, title: &str) -> String {
         })
     };
 
+    let size_handler = {
+        let book = book.clone();
+        let package = package.to_string();
+        let size_button = size_button;
+        let status = status.clone();
+        let handle = size_button.handle;
+        nwg::full_bind_event_handler(&handle, move |event, _, _| {
+            if let nwg::Event::OnButtonClick = event {
+                let (width, height) = book.get(&package);
+                let (next_width, next_height) = droiddock_core::window_size::next(width, height);
+                book.set(&package, next_width, next_height);
+                let name = droiddock_core::window_size::name_of(next_width, next_height);
+                size_button.set_text(&format!("Size: {name}"));
+                status.set_text(&format!(
+                    "This app's window will open at {name} next time. Android is still at {} until then.",
+                    droiddock_core::window_size::name_of(width, height)
+                ));
+            }
+        })
+    };
+
     nwg::dispatch_thread_events();
     stop.store(true, Ordering::Relaxed);
     nwg::unbind_event_handler(&handler);
+    nwg::unbind_event_handler(&size_handler);
 
     shared
         .ending

@@ -1178,6 +1178,41 @@ impl Engine for QemuEngine {
         }
     }
 
+    /// Ask Android for a screen of exactly this size, so the app's own window is not a scaled
+    /// picture. Android takes it from `wm size`, and the guest keeps it until it is asked again.
+    fn set_display_size(&self, width: u32, height: u32) -> Result<(), EngineError> {
+        if self.guest_pid().is_none() {
+            return Err(EngineError::refused(
+                "Android is not running, so its screen cannot be resized yet.",
+            ));
+        }
+        let Some(adb) = self.adb() else {
+            return Err(EngineError::refused(
+                "adb.exe was not found, so Android's screen cannot be resized. See the adb line in the window for where to get it.",
+            ));
+        };
+        let address = self.address();
+        let _ = self.system.run(&adb, &["connect".to_string(), address.clone()]);
+        let wanted = format!("{width}x{height}");
+        match self.system.run(
+            &adb,
+            &["-s".to_string(), address, "shell".to_string(), "wm".to_string(), "size".to_string(), wanted.clone()],
+        ) {
+            Ok((0, _)) => Ok(()),
+            Ok((_, output)) => {
+                let said = output.trim();
+                Err(EngineError::refused(if said.is_empty() {
+                    format!("Android would not switch its screen to {wanted} and said nothing about why.")
+                } else {
+                    format!("Android would not switch its screen to {wanted}: {said}")
+                }))
+            }
+            Err(why) => Err(EngineError::refused(format!(
+                "adb could not ask Android to resize its screen: {why}"
+            ))),
+        }
+    }
+
     /// Type text into whatever has focus in the guest, one line at a time.
     ///
     /// The clipboard half Android allows: nothing outside the guest may write the guest's

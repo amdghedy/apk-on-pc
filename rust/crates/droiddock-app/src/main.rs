@@ -550,6 +550,20 @@ impl Dock {
             );
             return;
         }
+        // The size this app's window opens at, from what was chosen last time. A size that is
+        // remembered but that Android will not take is said in the window, not swallowed: a
+        // picture in the corner of a bigger window looks like a bug.
+        let book = self.sizes();
+        let (width, height) = book.get(&info.package);
+        let mut size_note = String::new();
+        if let Err(error) = self.engine.set_display_size(width, height) {
+            size_note = format!(
+                " Android would not switch to {}: {}",
+                droiddock_core::window_size::name_of(width, height),
+                error.sentence()
+            );
+        }
+
         let plan = match self.engine.app_stream_plan() {
             Ok(plan) => plan,
             Err(error) => {
@@ -570,7 +584,13 @@ impl Dock {
             "Showing {} in its own window. Android keeps running behind it: press Open in Android to see the same app there.",
             info.package
         ));
-        let sentence = crate::viewer::show(plan, &format!("{} - Run APKPC", info.package));
+        let sentence = crate::viewer::show(
+            plan,
+            &format!("{} - Run APKPC", info.package),
+            &info.package,
+            &book,
+            &size_note,
+        );
         if sentence.is_empty() {
             self.message(&format!("The window for {} was closed.", info.package));
         } else {
@@ -599,6 +619,11 @@ impl Dock {
         };
 
         self.take_apk(PathBuf::from(chosen));
+    }
+
+    /// The remembered window sizes, kept beside the engine's own settings.
+    pub fn sizes(&self) -> droiddock_core::SizeBook {
+        droiddock_core::SizeBook::new(self.root.join("engine").join("window-sizes.txt"))
     }
 
     /// Type what Windows has copied into the Android app that has focus.

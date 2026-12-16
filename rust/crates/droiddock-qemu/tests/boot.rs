@@ -408,3 +408,43 @@ fn typing_without_android_running_says_so_before_touching_adb() {
     assert!(error.contains("Android is not running"), "{error}");
     assert!(machine.runs.borrow().is_empty(), "nothing should be run");
 }
+
+#[test]
+fn the_screen_size_is_asked_for_by_its_own_command() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((0, String::new()))),
+    );
+    engine_with(&machine).set_display_size(1280, 720).expect("it should be accepted");
+
+    let calls = machine.runs.borrow();
+    let asked = calls.last().expect("no adb call");
+    assert_eq!(
+        asked.1,
+        vec![
+            String::from("-s"),
+            String::from("127.0.0.1:5555"),
+            String::from("shell"),
+            String::from("wm"),
+            String::from("size"),
+            String::from("1280x720"),
+        ]
+    );
+}
+
+#[test]
+fn a_refused_screen_size_quotes_android() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((1, "Error: bad size".to_string()))),
+    );
+    let error = engine_with(&machine).set_display_size(1280, 720).unwrap_err().sentence();
+    assert!(error.contains("1280x720"), "{error}");
+    assert!(error.contains("bad size"), "{error}");
+}
