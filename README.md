@@ -62,9 +62,9 @@ Stated here rather than discovered later:
   can print are tested against a scripted machine, not an emulator.
 - **The per-app window does not exist yet.** Apps open inside Android's own window, which works
   by construction because it is the emulator's own window. The planned upgrade decodes the
-  helper's H.264 stream with the decoder Windows already ships (Media Foundation), and that code
-  lives in `rust/crates/droiddock-mf`: the bitstream and colour maths are tested, the COM pipeline
-  has never been compiled or run, and it is switched off until it can be.
+  helper's H.264 stream with the decoder Windows already ships (Media Foundation). The bitstream
+  and colour maths are tested; the COM pipeline compiles for Windows and has never been run, and
+  it is not reachable from the window until the streaming half exists.
 
 ## What it does not do
 

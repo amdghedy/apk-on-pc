@@ -61,20 +61,29 @@ cargo test --workspace --exclude droiddock-app
 for the Windows target. The architecture check that guards the window lives in
 `droiddock-backends/tests/no_qemu_in_app.rs` and runs here, on Linux, by reading the manifests.
 
-## The Media Foundation decoder, and the dlltool wall
+## The Media Foundation decoder
 
-`droiddock-mf` holds the per-app window's decoder. Its bitstream and colour code builds and tests
-anywhere. Its COM pipeline needs the `windows` crate, and that crate's build calls
-`x86_64-w64-mingw32-dlltool`, which this build box refuses to execute
-(`error calling dlltool ... Permission denied (os error 13)` - the same wall that stopped egui).
-So the pipeline sits behind the `mf-windows` feature and is off:
+`droiddock-mf` decodes the helper's H.264 stream with the decoder Windows already ships. It uses
+no wrapper crate. The `windows` crate cannot be built here at all: its build runs
+`x86_64-w64-mingw32-dlltool`, which this box refuses (`Permission denied (os error 13)`), and
+`kind = "raw-dylib"` hits the same wall because Rust implements it on the GNU target by generating
+a `.def` and calling dlltool.
 
-```sh
-# On a machine where dlltool can run:
-cargo build -p droiddock-mf --target x86_64-pc-windows-gnu --features mf-windows
+What does work is linking against the import libraries MinGW already provides, and writing the COM
+calls ourselves:
+
+```rust
+#[link(name = "ole32")]   // libole32.a, from the mingw64 folder
+unsafe extern "system" { fn CoCreateInstance(/* ... */) -> i32; }
+
+#[link(name = "mfplat")]  // libmfplat.a
+unsafe extern "system" { fn MFStartup(version: u32, flags: u32) -> i32; }
 ```
 
-Until that build happens somewhere, the decoder path is unproven by definition.
+Every GUID and error code in `mf_raw.rs` was read out of the MinGW headers on disk (`mfapi.h`,
+`wmcodecdsp.h`, `mferror.h`), not from memory, and each constant says which. The decoder itself is
+created at runtime by its CLSID, so `msmpeg2vdec.dll` never appears in the import table: that is
+also why the exe starts on a machine that has no decoder, and reports its absence in a sentence.
 
 ## What the executable is
 

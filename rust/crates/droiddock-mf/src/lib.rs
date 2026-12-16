@@ -65,11 +65,11 @@ pub trait VideoDecoder {
 
 /// Is there a decoder on this machine at all?
 pub fn available() -> bool {
-    #[cfg(all(windows, feature = "mf-windows"))]
+    #[cfg(windows)]
     {
-        windows_decoder::probe().is_ok()
+        mf_raw::probe().is_ok()
     }
-    #[cfg(not(all(windows, feature = "mf-windows")))]
+    #[cfg(not(windows))]
     {
         false
     }
@@ -77,21 +77,21 @@ pub fn available() -> bool {
 
 /// A sentence for the window when there is no decoder, so the app can say why in plain words.
 pub fn unavailable_reason() -> String {
-    #[cfg(all(windows, feature = "mf-windows"))]
+    #[cfg(windows)]
     {
-        match windows_decoder::probe() {
+        match mf_raw::probe() {
             Ok(()) => String::new(),
             Err(why) => why,
         }
     }
-    #[cfg(not(all(windows, feature = "mf-windows")))]
+    #[cfg(not(windows))]
     {
-        "this build carries no Media Foundation decoder yet".to_string()
+        "this build was not made for Windows".to_string()
     }
 }
 
-#[cfg(all(windows, feature = "mf-windows"))]
-pub mod windows_decoder;
+#[cfg(windows)]
+pub mod mf_raw;
 
 #[cfg(test)]
 mod tests {

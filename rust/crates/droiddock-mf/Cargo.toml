@@ -3,15 +3,6 @@ name = "droiddock-mf"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The Windows Media Foundation H.264 decoder, plus the bitstream and colour maths that can be tested anywhere"
+description = "The Windows Media Foundation H.264 decoder, written against the system DLLs with no wrapper crate, plus the bitstream and colour maths that can be tested anywhere"
 
 [dependencies]
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.101.0", features = ["Win32_Media_MediaFoundation", "Win32_Foundation", "Win32_System_Com"], optional = true }
-
-[features]
-# The COM pipeline needs the `windows` crate, whose build invokes dlltool. Turn this on where
-# dlltool can run (a normal Windows toolchain). See docs/RUST-BUILD.md for the wall on the
-# Linux build box.
-mf-windows = ["dep:windows"]
