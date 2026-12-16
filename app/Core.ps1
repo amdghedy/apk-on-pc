@@ -493,12 +493,20 @@ function Install-Engine {
     try {
         # First fetch and check every part. Nothing is unpacked until all of them are good,
         # so a failure half way leaves the folder exactly as it was.
+        $localDir = Join-Path $Root 'engine-parts'
         foreach ($p in $parts) {
-            $url = [string]$p.url
-            if ($BaseUrl -ne '') { $url = $BaseUrl.TrimEnd('/') + '/' + [string]$p.name }
-            if ($Progress) { & $Progress ('Downloading ' + $p.name) }
             $dest = Join-Path $tmp ([string]$p.name)
-            [void](Invoke-Download -Url $url -Dest $dest -Progress $Progress -Label ('Downloading ' + $p.name) -DoneBytes $done -TotalBytes $total)
+            $beside = Join-Path $localDir ([string]$p.name)
+            if (Test-Path -LiteralPath $beside) {
+                # The repository download already contains the parts, so nothing is fetched.
+                if ($Progress) { & $Progress ('Using ' + $p.name + ' from the app folder') }
+                Copy-Item -LiteralPath $beside -Destination $dest -Force
+            } else {
+                $url = [string]$p.url
+                if ($BaseUrl -ne '') { $url = $BaseUrl.TrimEnd('/') + '/' + [string]$p.name }
+                if ($Progress) { & $Progress ('Downloading ' + $p.name) }
+                [void](Invoke-Download -Url $url -Dest $dest -Progress $Progress -Label ('Downloading ' + $p.name) -DoneBytes $done -TotalBytes $total)
+            }
 
             if ($Progress) { & $Progress ('Checking ' + $p.name) }
             $hash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLower()

@@ -38,7 +38,8 @@ sleep 2
 "$PWSH" -NoProfile -File "$HERE/Test-Core.ps1" \
   -ProductRoot "$PRODUCT" \
   -PartServerUrl "http://127.0.0.1:$PORT" \
-  -BadPartServerUrl "http://127.0.0.1:$BADPORT"
+  -BadPartServerUrl "http://127.0.0.1:$BADPORT" \
+  -PartsDir "$PRODUCT/engine-parts"
 rc=$?
 echo "exit=$rc"
 exit $rc

@@ -51,7 +51,13 @@ Windows 10 or 11. That is all. The app uses Windows PowerShell 5.1 and the .NET 
 that ships with Windows. No Python, no 7-Zip, no Visual C++ redistributable, no separate .NET
 download, no administrator rights.
 
-## The engine folder
+## ## The engine folder
+
+The three engine archives are committed in `engine-parts\`, so the repository download
+(Code, then Download ZIP) already contains everything: unzip it and the app finds the parts
+beside itself, checks them, and unpacks them into `qemu\`. Nothing is fetched from the network
+in that case. If the parts are not there, the window's Get the engine button downloads them
+from the release page instead.
 
 The app expects a folder named `qemu` next to it, holding `qemu-system-x86_64.exe` and a `share`
 folder, plus the Android `.iso`. `engine-recipe\make-portable.sh` builds that folder from the

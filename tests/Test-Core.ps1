@@ -1,7 +1,7 @@
 # Tests for the DroidDock app. Run on any machine with PowerShell (Linux pwsh is enough):
 #   pwsh -NoProfile -File tests/Test-Core.ps1
 # Nothing here needs Windows, and nothing here needs a display.
-param([string]$ProductRoot = '', [string]$PartServerUrl = '', [string]$BadPartServerUrl = '')
+param([string]$ProductRoot = '', [string]$PartServerUrl = '', [string]$BadPartServerUrl = '', [string]$PartsDir = '')
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -179,6 +179,47 @@ if ($BadPartServerUrl -ne '') {
     try { [void](Install-Engine -Root $p9 -BaseUrl $BadPartServerUrl) } catch { $err = $_.Exception.Message }
     Check 'a part that fails its checksum is refused' ($err -like '*damaged*') ('got: ' + $err)
     Check 'nothing was unpacked from it' (-not (Test-Path -LiteralPath (Join-Path $p9 'qemu')))
+}
+
+Write-Host 'the parts beside the app'
+if ($PartsDir -ne '') {
+    $names = @((Get-EngineSource -Root $ProductRoot).parts | ForEach-Object { $_.name })
+
+    $pA = New-FakeProduct -Dir (Join-Path $tmp 'local-ok')
+    New-Item -ItemType Directory -Path (Join-Path $pA 'engine-parts') -Force | Out-Null
+    foreach ($n in $names) { Copy-Item -LiteralPath (Join-Path $PartsDir $n) -Destination (Join-Path (Join-Path $pA 'engine-parts') $n) }
+    $msgs = New-Object System.Collections.ArrayList
+    $ok = Install-Engine -Root $pA -Progress { param($m) [void]$msgs.Add([string]$m) }
+    Check 'the parts beside the app are used without a download' ($ok -eq $true)
+    Check 'no download happened' (-not (($msgs -join ' ') -match 'Downloading'))
+    Check 'all 184 files came out of the local parts' (@(Get-ChildItem -LiteralPath (Join-Path $pA 'qemu') -Recurse -File).Count -ge 184)
+    Check 'the engine reads as ready afterwards' ((Get-EngineState -Root $pA) -eq 'ready')
+
+    $pB = New-FakeProduct -Dir (Join-Path $tmp 'local-missing')
+    New-Item -ItemType Directory -Path (Join-Path $pB 'engine-parts') -Force | Out-Null
+    foreach ($n in $names) { if ($n -ne $names[1]) { Copy-Item -LiteralPath (Join-Path $PartsDir $n) -Destination (Join-Path (Join-Path $pB 'engine-parts') $n) } }
+    $err = ''
+    if ($PartServerUrl -ne '') {
+        try { [void](Install-Engine -Root $pB -BaseUrl ($PartServerUrl.TrimEnd('/') + '/gone')) } catch { $err = $_.Exception.Message }
+        Check 'a missing part falls through to the download and says so' ($err -like '*no longer has the file*') ('got: ' + $err)
+    } else {
+        Write-Host '  (missing-part download fallback skipped: no -PartServerUrl)'
+    }
+    Check 'nothing was unpacked when a part was missing' (-not (Test-Path -LiteralPath (Join-Path $pB 'qemu')))
+
+    $pC = New-FakeProduct -Dir (Join-Path $tmp 'local-corrupt')
+    New-Item -ItemType Directory -Path (Join-Path $pC 'engine-parts') -Force | Out-Null
+    foreach ($n in $names) { Copy-Item -LiteralPath (Join-Path $PartsDir $n) -Destination (Join-Path (Join-Path $pC 'engine-parts') $n) }
+    $target = Join-Path (Join-Path $pC 'engine-parts') $names[1]
+    $bytes = [System.IO.File]::ReadAllBytes($target)
+    $bytes[[int]($bytes.Length / 2)] = $bytes[[int]($bytes.Length / 2)] -bxor 0xFF
+    [System.IO.File]::WriteAllBytes($target, $bytes)
+    $err = ''
+    try { [void](Install-Engine -Root $pC) } catch { $err = $_.Exception.Message }
+    Check 'a corrupt part beside the app is refused' ($err -like '*damaged*') ('got: ' + $err)
+    Check 'nothing was unpacked from a corrupt part' (-not (Test-Path -LiteralPath (Join-Path $pC 'qemu')))
+} else {
+    Write-Host '  (skipped: no -PartsDir given)'
 }
 
 Write-Host 'Windows PowerShell 5.1 compatibility (heuristic)'
