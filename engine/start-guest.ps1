@@ -73,7 +73,7 @@ function Get-Preflight {
     } else {
         $items.Add([pscustomobject]@{ id = 'qemu'; label = 'QEMU'; state = 'missing'
             detail = "not found at $qemuExe"
-            fix = 'Copy the portable QEMU folder into this folder and rename it to qemu, so that qemu\qemu-system-x86_64.exe exists.' })
+            fix = 'Press Get the engine in the window: it downloads about 42 MB once and unpacks it here. Or copy a portable QEMU folder in and rename it to qemu.' })
     }
     if (Test-Path -LiteralPath $bios) {
         $items.Add([pscustomobject]@{ id = 'qemushare'; label = 'QEMU firmware files'; state = 'ok'

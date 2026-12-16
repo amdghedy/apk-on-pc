@@ -55,7 +55,8 @@ try {
 
     $ui = @{}
     foreach ($n in @('TxtTitle','TxtTagline','TxtVersion','AppList','BtnRefresh','BtnOpen','BtnFolder',
-                     'TxtGuestState','BtnStart','BtnStop','ProblemBox','BtnRecheck','LogBox','TxtStatus')) {
+                     'TxtGuestState','BtnStart','BtnStop','ProblemBox','BtnRecheck','LogBox','TxtStatus',
+                     'BtnEngine','TxtEngine')) {
         $ui[$n] = $window.FindName($n)
         if ($null -eq $ui[$n]) { throw "The window is missing the control named $n." }
     }
@@ -72,12 +73,28 @@ try {
         $ui['LogBox'].ScrollToEnd()
     }
 
+    function Pump-Ui {
+        # Lets the window redraw while a download is running on the same thread.
+        [void][System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke(
+            [System.Windows.Threading.DispatcherPriority]::Background, [action]{})
+    }
+
     function Set-Status {
         param([string]$Text)
         $ui['TxtStatus'].Text = $Text
     }
 
+    function Update-EnginePanel {
+        # The download button is only offered when there is something to download.
+        if ((Get-EngineState -Root $Root) -eq 'ready') {
+            $ui['BtnEngine'].Visibility = 'Collapsed'
+        } else {
+            $ui['BtnEngine'].Visibility = 'Visible'
+        }
+    }
+
     function Update-GuestPanel {
+        Update-EnginePanel
         $r = Invoke-Engine -Root $Root -Arguments @('-Status') -TimeoutSec 30
         if ($r.Ok -and $r.Data) {
             if ($r.Data.booted) {
@@ -183,6 +200,32 @@ try {
             [System.Windows.MessageBox]::Show($r.Error, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
         }
         Update-GuestPanel
+    })
+
+    $ui['BtnEngine'].Add_Click({
+        $ui['BtnEngine'].IsEnabled = $false
+        $ui['BtnStart'].IsEnabled = $false
+        Set-Status 'Fetching the engine. This is about 42 MB and happens once.'
+        Add-Log 'Fetching the engine from the release page.'
+        $progress = {
+            param($Message)
+            $ui['TxtEngine'].Text = $Message
+            Set-Status $Message
+            Pump-Ui
+        }
+        try {
+            [void](Install-Engine -Root $Root -Progress $progress)
+            Add-Log 'The engine is ready.'
+            Set-Status 'The engine is ready. Press Start Android.'
+            $ui['TxtEngine'].Text = 'The engine is ready.'
+        } catch {
+            $ui['TxtEngine'].Text = $_.Exception.Message
+            Add-Log ('The engine download did not finish: ' + $_.Exception.Message)
+            Set-Status 'The engine was not fetched.'
+            [System.Windows.MessageBox]::Show($_.Exception.Message, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
+        }
+        $ui['BtnEngine'].IsEnabled = $true
+        Refresh-All
     })
 
     $ui['BtnStop'].Add_Click({

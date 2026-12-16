@@ -1,0 +1,25 @@
+{
+  "version": "QEMU 11.1.94 (Weil Windows build 20261213)",
+  "source_url": "https://gitlab.com/qemu-project/qemu",
+  "source_offer": "The emulator in these archives is QEMU, free software under the GNU General Public License version 2. Its complete corresponding source is QEMU 11.1.94, obtainable from https://gitlab.com/qemu-project/qemu. If you would rather receive a copy from us, ask and we will send it: this written offer is valid for three years from the date of the release and covers the cost of the media only.",
+  "parts": [
+    {
+      "name": "engine-part1.zip",
+      "url": "https://github.com/amdghedy/apk-on-pc/releases/download/v0.1.0/engine-part1.zip",
+      "sha256": "6ce3114c94880f049394de0e8e41ed9a4c123332dd7045bce57494ed985e394d",
+      "bytes": 11913236
+    },
+    {
+      "name": "engine-part2.zip",
+      "url": "https://github.com/amdghedy/apk-on-pc/releases/download/v0.1.0/engine-part2.zip",
+      "sha256": "104f13bcce47b6fda47be43b9320d684d208cda1b8b4738a9f59597147eedcd7",
+      "bytes": 17189001
+    },
+    {
+      "name": "engine-part3.zip",
+      "url": "https://github.com/amdghedy/apk-on-pc/releases/download/v0.1.0/engine-part3.zip",
+      "sha256": "215e8703409443ca7ff42c8ae81815ecba082dc103c2499b3a55acdb19909881",
+      "bytes": 14839465
+    }
+  ]
+}

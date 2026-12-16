@@ -375,6 +375,158 @@ function Get-ProblemLines {
     return $lines.ToArray()
 }
 
+# ------------------------------------------------------------ engine download ---
+function Get-EngineSource {
+    # Reads engine\source.json: which archives to fetch, where from, and what they must weigh.
+    param([Parameter(Mandatory = $true)][string]$Root)
+    $empty = [pscustomobject]@{ version = ''; source_url = ''; source_offer = ''; parts = @() }
+    $p = Join-Path (Join-Path $Root 'engine') 'source.json'
+    if (-not (Test-Path -LiteralPath $p)) { return $empty }
+    try {
+        $obj = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+    } catch {
+        return $empty
+    }
+    if (-not $obj.PSObject.Properties['parts']) { return $empty }
+    return $obj
+}
+
+function Get-EngineState {
+    param([Parameter(Mandatory = $true)][string]$Root)
+    $exe = Join-Path (Join-Path $Root 'qemu') 'qemu-system-x86_64.exe'
+    if (Test-Path -LiteralPath $exe) { return 'ready' }
+    $dir = Join-Path $Root 'qemu'
+    if (Test-Path -LiteralPath $dir) { return 'partial' }
+    return 'missing'
+}
+
+function ConvertTo-DownloadMessage {
+    # Turns a network exception into a sentence that says what to do next.
+    param($Exception)
+    $code = ''
+    try { if ($Exception.Response) { $code = [int]$Exception.Response.StatusCode } } catch { }
+    if ($code -eq 404) {
+        return 'The download address no longer has the file (404). The release it points at may have been replaced.'
+    }
+    $status = ''
+    try { $status = [string]$Exception.Status } catch { }
+    if ($status -match 'NameResolution|ProxyNameResolution') {
+        return 'This PC could not look up the download address. A company network or a firewall is the usual cause. Ask for the two engine-part files instead and put them next to the app.'
+    }
+    if ($status -match 'ConnectFailure|ProxyConnect|Timeout|TrustFailure|SecureChannel') {
+        return 'This PC could not open a connection to the download address. A company network, a proxy or a firewall is the usual cause. Ask for the two engine-part files instead and put them next to the app.'
+    }
+    return ('The download failed: ' + $Exception.Message)
+}
+
+function Invoke-Download {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$Dest,
+        [scriptblock]$Progress,
+        [string]$Label = 'Downloading',
+        [int64]$DoneBytes = 0,
+        [int64]$TotalBytes = 0
+    )
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($Url)
+    } catch {
+        throw ('That download address is not usable: ' + $Url)
+    }
+    $req.UserAgent = 'DroidDock/1.0'
+    $req.Timeout = 30000
+    $req.ReadWriteTimeout = 60000
+    try {
+        $resp = $req.GetResponse()
+    } catch [System.Net.WebException] {
+        throw (ConvertTo-DownloadMessage -Exception $_.Exception)
+    }
+    try {
+        $in = $resp.GetResponseStream()
+        $out = [System.IO.File]::Create($Dest)
+        $buf = New-Object byte[] 131072
+        $got = 0
+        try {
+            while ($true) {
+                $n = $in.Read($buf, 0, $buf.Length)
+                if ($n -le 0) { break }
+                $out.Write($buf, 0, $n)
+                $got += $n
+                if ($Progress -and $TotalBytes -gt 0) {
+                    $pct = [int](100.0 * ($DoneBytes + $got) / [double]$TotalBytes)
+                    & $Progress ($Label + ' ' + $pct + '%')
+                }
+            }
+        } finally {
+            $out.Close(); $in.Close(); $resp.Close()
+        }
+    } catch {
+        throw ('The download stopped part way: ' + $_.Exception.Message)
+    }
+    return $got
+}
+
+function Install-Engine {
+    # Fetches every part, checks each one against its recorded SHA-256, unpacks it, and stops
+    # at the first thing that is wrong. Nothing is unpacked from a part that fails its check.
+    param(
+        [Parameter(Mandatory = $true)][string]$Root,
+        [string]$BaseUrl = '',
+        [scriptblock]$Progress
+    )
+    $src = Get-EngineSource -Root $Root
+    $parts = @($src.parts)
+    if ($parts.Count -eq 0) { throw 'engine\source.json has no download addresses in it.' }
+
+    try {
+        $current = [System.Net.ServicePointManager]::SecurityProtocol
+        [System.Net.ServicePointManager]::SecurityProtocol = $current -bor [System.Net.SecurityProtocolType]::Tls12
+    } catch { }
+
+    $total = [int64]0
+    foreach ($p in $parts) { $total += [int64]$p.bytes }
+
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('droiddock-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+    $done = [int64]0
+    $staged = New-Object System.Collections.ArrayList
+    try {
+        # First fetch and check every part. Nothing is unpacked until all of them are good,
+        # so a failure half way leaves the folder exactly as it was.
+        foreach ($p in $parts) {
+            $url = [string]$p.url
+            if ($BaseUrl -ne '') { $url = $BaseUrl.TrimEnd('/') + '/' + [string]$p.name }
+            if ($Progress) { & $Progress ('Downloading ' + $p.name) }
+            $dest = Join-Path $tmp ([string]$p.name)
+            [void](Invoke-Download -Url $url -Dest $dest -Progress $Progress -Label ('Downloading ' + $p.name) -DoneBytes $done -TotalBytes $total)
+
+            if ($Progress) { & $Progress ('Checking ' + $p.name) }
+            $hash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne ([string]$p.sha256).ToLower()) {
+                throw ('The download arrived damaged: ' + $p.name + ' does not match its checksum, so nothing was unpacked. Try again, or ask for the file itself.')
+            }
+            [void]$staged.Add(@{ Name = [string]$p.name; Path = $dest })
+            $done += [int64]$p.bytes
+        }
+
+        foreach ($st in $staged) {
+            if ($Progress) { & $Progress ('Unpacking ' + $st.Name) }
+            Expand-Archive -LiteralPath $st.Path -DestinationPath $Root -Force
+            Remove-Item -LiteralPath $st.Path -Force -ErrorAction SilentlyContinue
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    $exe = Join-Path (Join-Path $Root 'qemu') 'qemu-system-x86_64.exe'
+    if (-not (Test-Path -LiteralPath $exe)) {
+        throw 'The files unpacked but the emulator is not where it should be, so the archive contents are not what this version of the app expects.'
+    }
+    Set-Content -LiteralPath (Join-Path (Join-Path $Root 'qemu') '.installed') -Value ([string]$src.version) -Encoding ASCII
+    if ($Progress) { & $Progress 'The engine is ready.' }
+    return $true
+}
+
 function Get-StatusLine {
     param([object[]]$Items, [int]$AppCount)
     $bad = 0

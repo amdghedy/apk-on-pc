@@ -1,7 +1,0 @@
-# Where the app fetches the emulator from, and what it must weigh.
-# Fill these in when the release is published; the app refuses an archive whose hash differs.
-url=
-sha256=509fd9133424b23a505a5c8a594b0cdc1c6b84406f3ad0c14f2c224ef353c69f
-bytes=43000000
-version=qemu-w64-setup-20261213
-source_url=https://download.qemu.org/

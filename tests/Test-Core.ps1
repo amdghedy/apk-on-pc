@@ -1,7 +1,7 @@
 # Tests for the DroidDock app. Run on any machine with PowerShell (Linux pwsh is enough):
 #   pwsh -NoProfile -File tests/Test-Core.ps1
 # Nothing here needs Windows, and nothing here needs a display.
-param([string]$ProductRoot = '')
+param([string]$ProductRoot = '', [string]$PartServerUrl = '', [string]$BadPartServerUrl = '')
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -39,6 +39,7 @@ function New-FakeProduct {
     New-Item -ItemType Directory -Path (Join-Path $Dir 'apks') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path (Join-Path $ProductRoot 'engine') 'start-guest.ps1') -Destination (Join-Path (Join-Path $Dir 'engine') 'start-guest.ps1')
     Copy-Item -LiteralPath (Join-Path (Join-Path $ProductRoot 'engine') 'config.txt') -Destination (Join-Path (Join-Path $Dir 'engine') 'config.txt')
+    Copy-Item -LiteralPath (Join-Path (Join-Path $ProductRoot 'engine') 'source.json') -Destination (Join-Path (Join-Path $Dir 'engine') 'source.json')
     Copy-Item -LiteralPath (Join-Path (Join-Path $ProductRoot 'app') 'Core.ps1') -Destination (Join-Path (Join-Path $Dir 'app') 'Core.ps1')
     Copy-Item -LiteralPath (Join-Path $ProductRoot 'branding.ps1') -Destination (Join-Path $Dir 'branding.ps1')
     if ($WithQemu) {
@@ -139,6 +140,46 @@ $ready = @(Get-ProblemLines -Items $items)
 Check 'a ready folder has only warnings or nothing' (($ready | Where-Object { $_ -like 'QEMU:*' -or $_ -like 'Android image:*' }).Count -eq 0) ('got: ' + ($ready -join ' | '))
 Check 'status line counts what is wrong' ((Get-StatusLine -Items $items6 -AppCount 3) -like '*3 app*') ('got: ' + (Get-StatusLine -Items $items6 -AppCount 3))
 Check 'size formatting' ((Format-Size -Mb 1536) -eq '1.5 GB') ('got: ' + (Format-Size -Mb 1536))
+
+Write-Host 'the download address'
+$src = Get-EngineSource -Root $ProductRoot
+Check 'source.json lists parts' (@($src.parts).Count -eq 2) ('got: ' + @($src.parts).Count)
+Check 'every part has a url and a hash' (
+    (@($src.parts) | Where-Object { $_.url -eq '' -or $_.sha256 -eq '' -or $_.bytes -eq 0 }).Count -eq 0)
+Check 'the licence offer is recorded' ($src.source_offer -ne '')
+Check 'a missing engine folder reads as missing' ((Get-EngineState -Root (Join-Path $tmp 'nowhere')) -eq 'missing')
+
+Write-Host 'fetching the engine over the network'
+if ($PartServerUrl -ne '') {
+    $p7 = New-FakeProduct -Dir (Join-Path $tmp 'fetch')
+    $msgs = New-Object System.Collections.ArrayList
+    $cb = { param($m) [void]$msgs.Add([string]$m) }
+    $ok = Install-Engine -Root $p7 -BaseUrl $PartServerUrl -Progress $cb
+    Check 'the fetch completed' ($ok -eq $true)
+    $exe = Join-Path (Join-Path $p7 'qemu') 'qemu-system-x86_64.exe'
+    Check 'the emulator is where the app looks for it' (Test-Path -LiteralPath $exe)
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $p7 'qemu') -Recurse -File)
+    Check 'all 184 files arrived' ($files.Count -ge 184) ('got: ' + $files.Count)
+    Check 'progress was reported with percentages' ((($msgs -join ' ') -match '\d+%'))
+    Check 'the engine reads as ready' ((Get-EngineState -Root $p7) -eq 'ready')
+    Check 'the version was written down' (Test-Path -LiteralPath (Join-Path (Join-Path $p7 'qemu') '.installed'))
+
+    $p8 = New-FakeProduct -Dir (Join-Path $tmp 'fetch-404')
+    $err = ''
+    try { [void](Install-Engine -Root $p8 -BaseUrl ($PartServerUrl.TrimEnd('/') + '/not-there')) } catch { $err = $_.Exception.Message }
+    Check 'a missing file says so in plain words' ($err -like '*no longer has the file*') ('got: ' + $err)
+} else {
+    Write-Host '  (skipped: no -PartServerUrl given)'
+}
+
+if ($BadPartServerUrl -ne '') {
+    Write-Host 'a damaged download'
+    $p9 = New-FakeProduct -Dir (Join-Path $tmp 'fetch-bad')
+    $err = ''
+    try { [void](Install-Engine -Root $p9 -BaseUrl $BadPartServerUrl) } catch { $err = $_.Exception.Message }
+    Check 'a part that fails its checksum is refused' ($err -like '*damaged*') ('got: ' + $err)
+    Check 'nothing was unpacked from it' (-not (Test-Path -LiteralPath (Join-Path $p9 'qemu')))
+}
 
 Write-Host 'Windows PowerShell 5.1 compatibility (heuristic)'
 $bad = @()

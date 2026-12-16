@@ -67,6 +67,10 @@
               <Button x:Name="BtnStart" Content="Start Android" Padding="14,6"/>
               <Button x:Name="BtnStop" Content="Stop" Padding="14,6" Margin="8,0,0,0" IsEnabled="False"/>
             </StackPanel>
+            <Button x:Name="BtnEngine" Content="Get the engine (about 42 MB)" Padding="14,6"
+                    Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed"/>
+            <TextBlock x:Name="TxtEngine" Text="" Foreground="#5A6472" Margin="0,6,0,0"
+                       TextWrapping="Wrap" FontSize="11"/>
           </StackPanel>
         </Border>
 
