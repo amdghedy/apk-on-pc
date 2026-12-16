@@ -118,7 +118,7 @@ impl Dock {
     pub fn build(engine: Box<dyn Engine>, root: PathBuf) -> Dock {
         let mut window = nwg::Window::default();
         nwg::Window::builder()
-            .title("DroidDock")
+            .title("Run APKPC")
             .size((1100, 720))
             .center(true)
             .build(&mut window)
@@ -152,7 +152,7 @@ impl Dock {
             control
         };
 
-        let side_name = label("DroidDock", 18, 16, 194, 28, 2);
+        let side_name = label("Run APKPC", 18, 16, 194, 28, 2);
         let side_sub = label("your apps, your windows", 18, 46, 194, 18, 0);
         let side_engine_caption = label("ANDROID ENGINE", 18, 580, 194, 16, 0);
         let side_engine_state = label("checking", 18, 602, 194, 20, 1);
@@ -365,7 +365,7 @@ impl Dock {
             .build(&mut txt_about_body)
             .expect("about");
         txt_about_body.set_text(
-            "DroidDock runs Android apps in their own windows on a Windows PC.\r\n\r\n\
+            "Run APKPC runs Android apps in their own windows on a Windows PC.\r\n\r\n\
              It carries no Android system of its own: the engine folder is an emulator you supply, \
              and every APK you open is one you own. No root, no system app, no modified image.\r\n\r\n\
              Rust build. The PowerShell build in app\\ still does more, including the Store.",

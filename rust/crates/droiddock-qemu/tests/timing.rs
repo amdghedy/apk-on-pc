@@ -49,7 +49,7 @@ fn the_seconds_to_reachable_are_logged_and_shown_in_the_status() {
         status.detail.as_str()
     );
 
-    let log = machine.read_text(&PathBuf::from("/dd/boot-times.log")).expect("no log");
+    let log = machine.read_text(&PathBuf::from("/dd/RunAPKPC-boot-times.log")).expect("no log");
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("seconds_to_adb=312"), "{log}");
     assert!(log.contains("cores=4"), "{log}");
@@ -58,7 +58,7 @@ fn the_seconds_to_reachable_are_logged_and_shown_in_the_status() {
     // Asking again does not write a second line for the same boot.
     let status_again = engine.status();
     assert!(!status_again.detail.as_str().contains("after"), "{}", status_again.detail.as_str());
-    let log_again = machine.read_text(&PathBuf::from("/dd/boot-times.log")).expect("no log");
+    let log_again = machine.read_text(&PathBuf::from("/dd/RunAPKPC-boot-times.log")).expect("no log");
     assert_eq!(log_again.lines().count(), 1, "{log_again}");
 }
 
@@ -76,5 +76,5 @@ fn a_boot_that_never_becomes_reachable_is_not_logged_as_one() {
     machine.clock.set(1_060_000);
     let status = engine.status();
     assert!(status.detail.as_str().contains("starting"), "{}", status.detail.as_str());
-    assert!(machine.read_text(&PathBuf::from("/dd/boot-times.log")).is_none());
+    assert!(machine.read_text(&PathBuf::from("/dd/RunAPKPC-boot-times.log")).is_none());
 }

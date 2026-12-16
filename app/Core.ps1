@@ -11,7 +11,7 @@ function Get-Branding {
     param([string]$Root)
 
     $file = Join-Path $Root 'branding.ps1'
-    $fallback = @{ Name = 'DroidDock'; Tagline = ''; Version = '0.0.0' }
+    $fallback = @{ Name = 'Run APKPC'; Tagline = ''; Version = '0.0.0' }
     if (-not (Test-Path -LiteralPath $file)) { return $fallback }
 
     $loaded = & $file

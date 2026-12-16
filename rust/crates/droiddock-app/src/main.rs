@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-// DroidDock, Rust build.
+// Run APKPC, Rust build.
 //
 // The window holds a `Box<dyn Engine>` handed to it by droiddock-backends. It names no emulator,
 // no binary and no adb. Every control here mirrors app/MainWindow.xaml, which is the drawing the
@@ -65,13 +65,13 @@ fn main() {
     let note = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     {
         let note = note.clone();
-        let log = product_root().join("droiddock-error.log");
+        let log = product_root().join("RunAPKPC-error.log");
         std::panic::set_hook(Box::new(move |info| {
             let text = format!("{info}");
             if let Ok(mut slot) = note.lock() {
                 *slot = text.clone();
             }
-            let _ = std::fs::write(&log, format!("DroidDock could not start.\r\n{text}\r\n"));
+            let _ = std::fs::write(&log, format!("Run APKPC could not start.\r\n{text}\r\n"));
         }));
     }
 
@@ -82,8 +82,8 @@ fn main() {
             .unwrap_or_else(|_| String::from("unknown failure"));
         nwg::modal_error_message(
             nwg::ControlHandle::NoHandle,
-            "DroidDock could not start",
-            &format!("{text}\r\n\r\nA copy of this is in droiddock-error.log next to the exe."),
+            "Run APKPC could not start",
+            &format!("{text}\r\n\r\nA copy of this is in RunAPKPC-error.log next to the exe."),
         );
     }
 }

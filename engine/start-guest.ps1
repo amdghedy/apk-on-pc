@@ -166,7 +166,7 @@ function Start-GuestProcess {
     if (Test-Path -LiteralPath $serialLog) { Remove-Item -LiteralPath $serialLog -Force -ErrorAction SilentlyContinue }
 
     $arguments = @(
-        '-name', 'DroidDock guest'
+        '-name', 'Run APKPC guest'
         '-machine', 'q35'
         '-cpu', 'max'
         '-smp', "$($cfg['cores'])"

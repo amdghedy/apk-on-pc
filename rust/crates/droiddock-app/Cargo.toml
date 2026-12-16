@@ -6,7 +6,7 @@ license.workspace = true
 description = "The window. Holds a Box<dyn Engine> from droiddock-backends and cannot see past it"
 
 [[bin]]
-name = "droiddock"
+name = "RunAPKPC"
 path = "src/main.rs"
 
 [dependencies]

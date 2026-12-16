@@ -1,4 +1,4 @@
-' Same as Start-DroidDock.cmd but with no console window at all, not even for a moment.
+' Same as Start-RunAPKPC.cmd but with no console window at all, not even for a moment.
 ' Use this one if the .cmd flashes a black window you do not want to see.
 Dim sh, base, ps, cmd
 Set sh = CreateObject("WScript.Shell")

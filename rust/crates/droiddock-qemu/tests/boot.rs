@@ -79,7 +79,7 @@ fn the_argument_list_is_the_one_the_engine_script_used() {
     let spawned = machine.last_spawn().expect("nothing was spawned");
     let args = spawned.args.join(" ");
     for expected in [
-        "-name DroidDock guest",
+        "-name Run APKPC guest",
         "-machine q35",
         "-cpu max",
         "-smp 4",

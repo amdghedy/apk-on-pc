@@ -29,7 +29,7 @@ try {
 function Write-Crash {
     param([string]$Text)
     try { Add-Content -LiteralPath $crashLog -Value ((Get-Date).ToString('s') + '  ' + $Text) } catch { }
-    try { [System.Windows.MessageBox]::Show($Text, 'DroidDock', 'OK', 'Error') | Out-Null } catch { Write-Host $Text }
+    try { [System.Windows.MessageBox]::Show($Text, 'Run APKPC', 'OK', 'Error') | Out-Null } catch { Write-Host $Text }
 }
 
 try {

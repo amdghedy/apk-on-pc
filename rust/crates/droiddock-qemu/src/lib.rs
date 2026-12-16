@@ -94,7 +94,7 @@ impl QemuEngine {
 
     /// The record of how long each boot took, beside the exe so it survives a restart.
     fn times_log(&self) -> PathBuf {
-        self.root.join("boot-times.log")
+        self.root.join("RunAPKPC-boot-times.log")
     }
 
     /// If the guest has just become reachable, write the seconds it took to the log and say so.
@@ -209,7 +209,7 @@ impl QemuEngine {
         let config = self.config();
         let serial = self.serial_path();
         [
-            ("-name", "DroidDock guest".to_string()),
+            ("-name", "Run APKPC guest".to_string()),
             ("-machine", "q35".to_string()),
             ("-cpu", "max".to_string()),
             ("-smp", config.cores.to_string()),
@@ -418,7 +418,7 @@ impl Engine for QemuEngine {
                 let measured = self.record_boot_time(pid);
                 let detail = match measured {
                     Some(seconds) => format!(
-                        "Android is running and reachable after {seconds} seconds (process {pid}). Logged to boot-times.log."
+                        "Android is running and reachable after {seconds} seconds (process {pid}). Logged to RunAPKPC-boot-times.log."
                     ),
                     None => format!("Android is running and reachable (process {pid})."),
                 };
@@ -495,7 +495,7 @@ impl Engine for QemuEngine {
 
         Ok(BootReport {
             detail: Message::new(
-                "Android is starting. The first boot takes several minutes. The seconds it takes are written to boot-times.log beside the exe.",
+                "Android is starting. The first boot takes several minutes. The seconds it takes are written to RunAPKPC-boot-times.log beside the exe.",
             ),
         })
     }

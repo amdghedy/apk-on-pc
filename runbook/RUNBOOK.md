@@ -32,8 +32,8 @@ display number.
 
 ## Step 0: start Android
 
-Everything lives in one folder, the one you unzipped: `Start-DroidDock.cmd`, `engine\`, the
-`qemu` folder and the Bliss `.iso`. Double-click **Start-DroidDock.cmd**, then press
+Everything lives in one folder, the one you unzipped: `Start-RunAPKPC.cmd`, `engine\`, the
+`qemu` folder and the Bliss `.iso`. Double-click **Start-RunAPKPC.cmd**, then press
 **Start Android** in the window. If you would rather not use the window at all, run
 `engine\start-guest.ps1` directly and it prints the same thing in a console.
 

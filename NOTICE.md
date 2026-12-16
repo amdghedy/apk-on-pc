@@ -2,7 +2,7 @@
 
 ## QEMU
 
-The emulator folder that DroidDock downloads and runs is QEMU, built for Windows by Stefan Weil
+The emulator folder that Run APKPC downloads and runs is QEMU, built for Windows by Stefan Weil
 (https://qemu.weilnetz.de/w64/). QEMU is free software under the GNU General Public License
 version 2. The folder carries `COPYING` and `COPYING.LIB`, which are the licence texts.
 
@@ -11,7 +11,7 @@ designated place, provided equivalent access to the corresponding source code is
 the same place. The download page that serves the emulator archive therefore also serves the
 matching QEMU source archive, and `engine\source.txt` records the exact upstream version.
 
-DroidDock itself is a separate program. It starts QEMU as its own process and talks to it
+Run APKPC itself is a separate program. It starts QEMU as its own process and talks to it
 through a command line; no QEMU code is compiled into it, and it is not a derived work of QEMU.
 
 ## Android

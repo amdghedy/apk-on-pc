@@ -1,6 +1,6 @@
-# DroidDock
+# Run APKPC
 
-A Windows app that starts Android on your PC in one double-click, lists the Android apps you
+Run APKPC is a Windows app that starts Android on your PC in one double-click, lists the Android apps you
 have put in its folder, and opens them. Nothing is installed, nothing needs administrator
 rights, and nothing else has to be present on the machine.
 
@@ -82,7 +82,7 @@ Stated here rather than discovered later:
 
 | Path | What it is |
 | --- | --- |
-| `Start-DroidDock.cmd` | Double-click this. Also `Start-DroidDock.vbs` for no console flash at all. |
+| `Start-RunAPKPC.cmd` | Double-click this. Also `Start-RunAPKPC.vbs` for no console flash at all. |
 | `branding.ps1` | The product name, tagline and version. One place. |
 | `app\Main.ps1` | The window. Presentation only. |
 | `app\MainWindow.xaml` | The window layout. |
