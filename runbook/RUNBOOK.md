@@ -8,14 +8,14 @@ step: each one says what you should see, so the failure tells us where it broke.
 
 ## Before you start, you need three things
 
-1. **The guest running.** Bliss 15.9.2 booted in QEMU, the same way your launcher starts it.
+1. **The guest running.** Bliss 15.9.2 booted in QEMU, the same way the app starts it.
    Leave it running.
 2. **adb.** This is Google's tool for talking to an Android device. If you do not have it:
    download `platform-tools-latest-windows.zip` from
    `https://dl.google.com/android/repository/platform-tools-latest-windows.zip`, extract it
    somewhere simple like `C:\platform-tools`, and use the `adb.exe` inside it. Every command
    below that starts with `.\adb` means "run adb from that folder".
-3. **Two files, both in one folder on your PC:** `apkpc-helper.apk` and `probe.ps1`.
+3. **Two files, both in one folder on your PC:** `helper\apkpc-helper.apk` and `engine\probe.ps1`.
    Put them in the same folder as `adb.exe` if that is easier, so one folder has everything.
 
 To open PowerShell in a folder: open the folder in File Explorer, click once on the address bar,
@@ -26,22 +26,24 @@ If you have never run a PowerShell script on this PC, Windows may refuse with a 
 which is the standard way around that for a single script and changes nothing on your system.
 
 Two shortcuts that save typing: if `adb` is on your PATH you can drop the `.\` in front of it,
-and if you are already sitting in the folder with `probe.ps1` you can run it as
+and if you are already sitting in the folder with `engine\probe.ps1` you can run it as
 `.\probe.ps1 ping`. Everything below is copy-paste; the only thing you ever change is the
 display number.
 
 ## Step 0: start Android
 
-Put these in one folder: `Start-APK-on-PC.cmd`, `start-guest.ps1`, `config.txt`, the `qemu`
-folder, and the Bliss `.iso`. Then double-click **Start-APK-on-PC.cmd**.
+Everything lives in one folder, the one you unzipped: `Start-DroidDock.cmd`, `engine\`, the
+`qemu` folder and the Bliss `.iso`. Double-click **Start-DroidDock.cmd**, then press
+**Start Android** in the window. If you would rather not use the window at all, run
+`engine\start-guest.ps1` directly and it prints the same thing in a console.
 
 A window opens and Android boots inside it. With software emulation that takes a few minutes;
-the launcher tells you roughly how long. Leave the window open.
+the window tells you roughly how long. Leave the window open.
 
 What software emulation means, honestly: your PC cannot use hardware acceleration here, because
 turning that on needs administrator rights and you do not have them. So the guest runs on
 emulated CPU instructions. It boots in minutes rather than seconds and the interface feels like
-an older phone. The two settings that genuinely help are in `config.txt`: memory (3072 is a good
+an older phone. The two settings that genuinely help are in `engine\config.txt`: memory (3072 is a good
 default; do not go above 4096) and cores (2 to 4; more cores than that makes software emulation
 slower, not faster). Nothing else will make it fast.
 
@@ -54,14 +56,14 @@ slower, not faster). Nothing else will make it fast.
 You should see two lines: `List of devices attached`, then a line with an IP address and port
 and the word `device`, for example `127.0.0.1:5555    device`.
 
-If the list is empty, the launcher forwards a port but adb has not been told to use it yet. Try:
+If the list is empty, the app forwards a port but adb has not been told to use it yet. Try:
 
 ```
 .\adb connect 127.0.0.1:5555
 .\adb devices
 ```
 
-The launcher prints those two lines for you when it starts, so you can copy them from there.
+The app prints those two lines for you when it starts, so you can copy them from there.
 
 If that says `cannot connect`, or the device shows as `offline`, the guest is not up yet or the
 launcher is not forwarding that port. That is a launcher problem, not this helper's. Stop here
@@ -161,7 +163,7 @@ Start with something harmless, Android's own Settings:
 Replace `6` with your number from step 6. You should see `Starting: Intent { act=android.settings.SETTINGS }`
 and no error line after it.
 
-Why the command is not `probe.ps1`: Android does not let an ordinary app start another app's
+Why the command is not `engine\probe.ps1`: Android does not let an ordinary app start another app's
 window on a screen it owns. The shell can, and that is what `am start` is. This is expected, not
 a workaround.
 
@@ -208,10 +210,10 @@ step 2. That is expected, not a bug.
 
 | What you see | Which step failed | What it means |
 |---|---|---|
-| `no devices found`, `offline`, empty list | 1 | The guest is not running, or the launcher's port forward is not up |
+| `no devices found`, `offline`, empty list | 1 | The guest is not running, or the engine's port forward is not up |
 | `INSTALL_FAILED_OLDER_SDK` | 2 | The guest is Android 11; this build needs Android 12L |
 | `Error: Activity not started`, `does not exist` | 3 | The helper is not installed, or the package name is wrong |
-| `cannot connect`, `offline` | 1 | The guest is not up, or the launcher is not forwarding the port |
+| `cannot connect`, `offline` | 1 | The guest is not up, or the engine is not forwarding the port |
 | `Cannot reach the helper` | 4 | The `adb forward` from step 3 is missing, or the app was closed |
 | `ERR create failed` | 6 | The guest refused to create a display; send me the line |
 | `avc_encoder=none` | 5 | No H.264 encoder in the guest; we switch to the JPEG path |

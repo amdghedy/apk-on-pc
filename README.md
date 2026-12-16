@@ -43,7 +43,7 @@ title bar and the log file name change with it.
 | `engine-recipe\` | How the emulator folder is built from upstream QEMU, on Linux, in one command. |
 | `runbook\RUNBOOK.md` | The manual steps, for when you want to drive it by hand. |
 | `tests\` | The tests that run without Windows. |
-| `helper\` | The Android-side helper app, used by the next milestone. |
+| `helper\` | The Android-side helper app, its source and the APK the probe talks to. |
 
 ## Requirements on the PC
 
