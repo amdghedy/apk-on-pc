@@ -361,3 +361,50 @@ fn what_qemu_wrote_to_its_own_output_is_quoted_when_it_dies_at_once() {
     assert!(error.contains("stopped straight away"), "{error}");
     assert!(error.contains("efi-e1000.rom"), "{error}");
 }
+
+#[test]
+fn typing_text_reaches_android_as_one_input_command() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((0, String::new()))),
+    );
+    engine_with(&machine).type_text("hello world").expect("it should type");
+
+    let calls = machine.runs.borrow();
+    let typed = calls.last().expect("no adb call");
+    assert_eq!(
+        typed.1,
+        vec![
+            String::from("-s"),
+            String::from("127.0.0.1:5555"),
+            String::from("shell"),
+            String::from("input"),
+            String::from("text"),
+            String::from("hello%sworld"),
+        ]
+    );
+}
+
+#[test]
+fn text_android_refuses_is_quoted_rather_than_called_typed() {
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((1, "Error: Invalid arguments for command: text".to_string()))),
+    );
+    let error = engine_with(&machine).type_text("hello").unwrap_err().sentence();
+    assert!(error.contains("Invalid arguments"), "{error}");
+}
+
+#[test]
+fn typing_without_android_running_says_so_before_touching_adb() {
+    let machine = Rc::new(ready_machine());
+    let error = engine_with(&machine).type_text("hello").unwrap_err().sentence();
+    assert!(error.contains("Android is not running"), "{error}");
+    assert!(machine.runs.borrow().is_empty(), "nothing should be run");
+}

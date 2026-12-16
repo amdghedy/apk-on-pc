@@ -149,6 +149,20 @@ pub trait Engine {
     /// Open an installed app by package and activity.
     fn open_app(&self, package: &str, activity: &str) -> Result<(), EngineError>;
 
+    /// Type text into whatever has focus in the guest.
+    ///
+    /// This is the half of clipboard sharing that Android allows. Since Android 10 nothing outside
+    /// the guest may read or write the guest's clipboard unless it is the focused app or the
+    /// default input method, so the app cannot paste for the person: it types the text instead,
+    /// into the app that is already in front. The other half, the guest's clipboard coming back
+    /// to Windows, is not possible without being an input method or running inside Android.
+    fn type_text(&self, text: &str) -> Result<(), EngineError> {
+        let _ = text;
+        Err(EngineError::refused(
+            "This backend cannot type into the guest.",
+        ))
+    }
+
     /// Where one app's frames can be collected, if this backend can do that at all. Plain data on
     /// purpose: the window carries it to the thread that reads the socket, and never learns what
     /// adb is or which port the guest is on.

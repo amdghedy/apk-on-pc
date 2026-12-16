@@ -181,6 +181,66 @@ pub fn unpack_adb(zip_bytes: &[u8], target: &Path, system: &dyn System) -> Resul
     Ok(adb)
 }
 
+/// What `adb shell input text` needs in order to type this text, one line at a time.
+///
+/// `input text` types one line and cannot press Enter, so each line becomes its own command and a
+/// key event goes between them. Two rules come from the command itself: a space has to be written
+/// `%s`, and everything the guest's shell would read as syntax has to be escaped, because the
+/// argument is parsed by that shell before `input` ever sees it. Non-ASCII text is refused rather
+/// than typed as something else: `input` maps characters through the keyboard layout of the
+/// device, and anything outside plain ASCII comes out wrong or not at all.
+pub fn input_text_steps(text: &str) -> Result<Vec<Vec<String>>, String> {
+    if text.trim().is_empty() {
+        return Err(String::from("there was nothing to type"));
+    }
+    let mut steps: Vec<Vec<String>> = Vec::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            steps.push(vec![
+                String::from("shell"),
+                String::from("input"),
+                String::from("keyevent"),
+                String::from("66"),
+            ]);
+        }
+        if line.is_empty() {
+            continue;
+        }
+        steps.push(vec![
+            String::from("shell"),
+            String::from("input"),
+            String::from("text"),
+            escape_for_input(line)?,
+        ]);
+    }
+    if steps.is_empty() {
+        return Err(String::from("there was nothing to type"));
+    }
+    Ok(steps)
+}
+
+/// One line, as the guest's shell must receive it.
+fn escape_for_input(line: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(line.len() + 8);
+    for character in line.chars() {
+        if !character.is_ascii() || character.is_ascii_control() {
+            return Err(format!(
+                "'{character}' cannot be typed into Android: its input command only types plain ASCII, so this text has to be typed by hand or pasted inside Android itself"
+            ));
+        }
+        match character {
+            ' ' => out.push_str("%s"),
+            '\'' | '"' | '\\' | '$' | '`' | '&' | '|' | ';' | '<' | '>' | '(' | ')' | '*' | '?'
+            | '#' | '!' | '~' | '[' | ']' | '{' | '}' | '^' => {
+                out.push('\\');
+                out.push(character);
+            }
+            other => out.push(other),
+        }
+    }
+    Ok(out)
+}
+
 /// The text between two markers, if both are there.
 fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     let start = text.find(open)? + open.len();
@@ -320,6 +380,43 @@ mod tests {
             sha1_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
         );
+    }
+
+    #[test]
+    fn plain_text_is_one_command_and_spaces_are_written_the_way_input_expects() {
+        let steps = input_text_steps("hello world").expect("it should be typable");
+        assert_eq!(
+            steps,
+            vec![vec![
+                String::from("shell"),
+                String::from("input"),
+                String::from("text"),
+                String::from("hello%sworld"),
+            ]]
+        );
+    }
+
+    #[test]
+    fn what_the_guest_shell_would_read_as_syntax_is_escaped() {
+        let steps = input_text_steps("a&b|c;d$e").expect("it should be typable");
+        assert_eq!(steps[0][3], String::from("a\\&b\\|c\\;d\\$e"));
+    }
+
+    #[test]
+    fn each_line_is_its_own_command_with_a_return_between_them() {
+        let steps = input_text_steps("one\ntwo").expect("it should be typable");
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0][3], String::from("one"));
+        assert_eq!(steps[1], vec![String::from("shell"), String::from("input"), String::from("keyevent"), String::from("66")]);
+        assert_eq!(steps[2][3], String::from("two"));
+    }
+
+    #[test]
+    fn text_that_cannot_be_typed_says_so_instead_of_typing_something_else() {
+        let error = input_text_steps("مرحبا").unwrap_err();
+        assert!(error.contains("plain ASCII"), "{error}");
+        let error = input_text_steps("   ").unwrap_err();
+        assert!(error.contains("nothing to type"), "{error}");
     }
 
     #[test]

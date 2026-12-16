@@ -1178,6 +1178,48 @@ impl Engine for QemuEngine {
         }
     }
 
+    /// Type text into whatever has focus in the guest, one line at a time.
+    ///
+    /// The clipboard half Android allows: nothing outside the guest may write the guest's
+    /// clipboard unless it is the focused app or the default input method, so the app types into
+    /// the app that is already in front instead.
+    fn type_text(&self, text: &str) -> Result<(), EngineError> {
+        let Some(adb) = self.adb() else {
+            return Err(EngineError::refused(
+                "adb.exe was not found, so text cannot be typed into Android yet. See the adb line in the window for where to get it.",
+            ));
+        };
+        let steps = tools::input_text_steps(text).map_err(EngineError::refused)?;
+        if self.guest_pid().is_none() {
+            return Err(EngineError::refused(
+                "Android is not running, so there is nothing to type into.",
+            ));
+        }
+        let address = self.address();
+        let _ = self.system.run(&adb, &["connect".to_string(), address.clone()]);
+        for step in steps {
+            let mut args = vec!["-s".to_string(), address.clone()];
+            args.extend(step);
+            match self.system.run(&adb, &args) {
+                Ok((0, _)) => {}
+                Ok((_, output)) => {
+                    let said = output.trim();
+                    return Err(EngineError::refused(if said.is_empty() {
+                        String::from("Android did not accept the text and said nothing about why.")
+                    } else {
+                        format!("Android did not accept the text: {said}")
+                    }));
+                }
+                Err(why) => {
+                    return Err(EngineError::refused(format!(
+                        "adb could not type into Android: {why}"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn open_app(&self, package: &str, activity: &str) -> Result<(), EngineError> {
         let Some(adb) = self.adb() else {
             return Err(EngineError::refused(
