@@ -35,6 +35,17 @@ impl Step {
         Self { name, ok: false, detail: detail.into(), skipped: true }
     }
 
+    /// The verdict, in one word a person reads without decoding anything.
+    pub fn verdict(&self) -> &'static str {
+        if self.ok {
+            "ok"
+        } else if self.skipped {
+            "not tried"
+        } else {
+            "FAILED"
+        }
+    }
+
     /// One line for the window, without any decoration a person has to decode.
     pub fn line(&self) -> String {
         let mark = if self.ok {
@@ -64,7 +75,7 @@ pub fn run(engine: &dyn Engine, images: &Path, apk: Option<&Path>) -> Vec<Step> 
         }
         Some(found) => steps.push(Step::fail(
             "The emulator",
-            format!("{}. {}", found.detail, found.fix),
+            format!("{}. Press Get or repair the engine on this page.", found.detail),
         )),
         None => steps.push(Step::fail("The emulator", "the engine did not report on itself")),
     }
@@ -74,7 +85,10 @@ pub fn run(engine: &dyn Engine, images: &Path, apk: Option<&Path>) -> Vec<Step> 
         Some(found) if found.state == ItemState::Ok => {
             steps.push(Step::pass("adb", format!("found at {}", found.detail)))
         }
-        Some(found) => steps.push(Step::fail("adb", format!("{}. {}", found.detail, found.fix))),
+        Some(found) => steps.push(Step::fail(
+            "adb",
+            format!("{}. Press Get or repair the engine on this page.", found.detail),
+        )),
         None => steps.push(Step::fail("adb", "the engine did not report on adb")),
     }
 
@@ -99,7 +113,7 @@ pub fn run(engine: &dyn Engine, images: &Path, apk: Option<&Path>) -> Vec<Step> 
         }
         Some(found) => steps.push(Step::fail(
             "Android image",
-            format!("{}. {}", found.detail, found.fix),
+            format!("{}. Press Get the Android image on this page.", found.detail),
         )),
         None => steps.push(Step::fail("Android image", "the engine did not report on the image")),
     }
@@ -176,5 +190,10 @@ pub fn summary(steps: &[Step]) -> Message {
         });
     }
     let first = failed[0];
-    Message::new(&format!("{} failed: {}", first.name, first.detail))
+    let mut sentence = format!("{} failed: {}", first.name, first.detail);
+    // The status line is one line wide, and the step above already carries the whole finding.
+    if sentence.chars().count() > 110 {
+        sentence = sentence.chars().take(107).collect::<String>() + "...";
+    }
+    Message::new(&sentence)
 }

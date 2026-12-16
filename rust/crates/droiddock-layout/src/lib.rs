@@ -85,11 +85,16 @@ pub const CHECK_ENGINE: Rect = Rect::new(CONTENT_X, 186, 220, 34);
 /// Under it: the image and the check, side by side.
 pub const GET_IMAGE: Rect = Rect::new(CONTENT_X, 232, 200, 34);
 pub const CHECK_ALL: Rect = Rect::new(CONTENT_X + 210, 232, 160, 34);
-/// The six lines the check writes, and the sentence under them.
-pub const CHECK_LINES_Y: i32 = 280;
-pub const CHECK_LINE_H: i32 = 18;
+/// The six steps the check writes. Each one gets three rows: the name, the verdict beside it, and
+/// the detail in its own column, which may take the other two rows when it is long. Six of those
+/// fit between here and the footer, so a long sentence wraps instead of running off the edge.
 pub const CHECK_COUNT: usize = 6;
-pub const CHECK_SUMMARY: Rect = Rect::new(CONTENT_X, 396, 700, 44);
+pub const STEP_Y: i32 = 272;
+pub const STEP_H: i32 = 56;
+pub const STEP_ROW_H: i32 = 18;
+pub const STEP_NAME: Rect = Rect::new(CONTENT_X, 0, 104, 18);
+pub const STEP_VERDICT: Rect = Rect::new(CONTENT_X + 108, 0, 56, 18);
+pub const STEP_DETAIL: Rect = Rect::new(CONTENT_X + 164, 0, CONTENT_W - 164, STEP_H);
 
 /// Everything the window draws, for the checks below.
 pub fn all_rects() -> Vec<(&'static str, Rect)> {
@@ -107,7 +112,6 @@ pub fn all_rects() -> Vec<(&'static str, Rect)> {
     rects.push(("check engine", CHECK_ENGINE));
     rects.push(("get image", GET_IMAGE));
     rects.push(("check all", CHECK_ALL));
-    rects.push(("check summary", CHECK_SUMMARY));
     rects
 }
 

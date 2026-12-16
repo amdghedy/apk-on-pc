@@ -210,44 +210,28 @@ impl Dock {
             self.install_from_store();
         } else if handle == self.btn_check_engine {
             if self.jobs.is_busy() {
-                crate::theme::set_text(
-                    self.update_status,
-                    "Still working on the last download. Give it a moment.",
-                );
+                self.message("Still working on the last download. Give it a moment.");
             } else {
-                crate::theme::set_text(
-                    self.update_status,
-                    "Getting the engine and adb. The window stays usable while they download.",
-                );
+                self.message("Getting the engine and adb. The window stays usable while they download.");
                 self.jobs.install(self.engine.paths().clone());
             }
         } else if handle == self.btn_get_image {
             if self.jobs.is_busy() {
-                crate::theme::set_text(
-                    self.update_status,
-                    "Still working on the last download. Give it a moment.",
-                );
+                self.message("Still working on the last download. Give it a moment.");
             } else {
-                crate::theme::set_text(
-                    self.update_status,
-                    "Getting the Android image from the Bliss OS project. It is about two gigabytes, so this takes a while, and the window stays usable while it does.",
-                );
+                self.message("Getting the Android image from the Bliss OS project. It is about two gigabytes, so this takes a while, and the window stays usable while it does.");
                 self.jobs.fetch_image(self.root.join("images"));
             }
         } else if handle == self.btn_check_all {
             if self.jobs.is_busy() {
-                crate::theme::set_text(
-                    self.update_status,
-                    "Still working on the last download. Give it a moment.",
-                );
+                self.message("Still working on the last download. Give it a moment.");
             } else {
-                for line in &self.check_lines {
-                    crate::theme::set_text(*line, "");
+                for (name, verdict, detail) in &self.check_lines {
+                    crate::theme::set_text(*name, "");
+                    crate::theme::set_text(*verdict, "");
+                    crate::theme::set_text(*detail, "");
                 }
-                crate::theme::set_text(
-                    self.update_status,
-                    "Checking every step, one at a time. The window stays usable while it runs.",
-                );
+                self.message("Checking every step, one at a time. The window stays usable while it runs.");
                 let apk = self
                     .app_paths
                     .borrow()
@@ -462,34 +446,39 @@ impl Dock {
                 }
             }
             Some(crate::jobs::Done::Image(Ok(sentence))) => {
-                crate::theme::set_text(self.update_status, &sentence);
                 self.message(&sentence);
                 self.refresh_engine();
             }
             Some(crate::jobs::Done::Image(Err(why))) => {
                 log_failure(&self.root, &why);
-                crate::theme::set_text(self.update_status, &why);
                 self.fail(&why);
             }
             Some(crate::jobs::Done::Checked(steps)) => {
-                for (index, line) in self.check_lines.iter().enumerate() {
-                    let text = steps.get(index).map(|step| step.line()).unwrap_or_default();
-                    crate::theme::set_text(*line, &text);
+                for (index, (name, verdict, detail)) in self.check_lines.iter().enumerate() {
+                    match steps.get(index) {
+                        Some(step) => {
+                            crate::theme::set_text(*name, step.name);
+                            crate::theme::set_text(*verdict, step.verdict());
+                            crate::theme::set_text(*detail, &step.detail);
+                        }
+                        None => {
+                            crate::theme::set_text(*name, "");
+                            crate::theme::set_text(*verdict, "");
+                            crate::theme::set_text(*detail, "");
+                        }
+                    }
                 }
                 let summary = droiddock_backends::check_summary(&steps).as_str().to_string();
-                crate::theme::set_text(self.update_status, &summary);
                 self.message(&summary);
                 log_failure(&self.root, &format!("self-check: {summary}"));
                 self.refresh_engine();
             }
             Some(crate::jobs::Done::Installed(Ok(sentence))) => {
-                crate::theme::set_text(self.update_status, &sentence);
                 self.message(&sentence);
                 self.refresh_engine();
             }
             Some(crate::jobs::Done::Installed(Err(sentence))) => {
                 log_failure(&self.root, &sentence);
-                crate::theme::set_text(self.update_status, &sentence);
                 self.fail(&sentence);
                 self.refresh_engine();
             }

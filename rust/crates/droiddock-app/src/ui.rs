@@ -97,9 +97,8 @@ pub struct Dock {
     pub btn_check_engine: u32,
     pub btn_get_image: u32,
     pub btn_check_all: u32,
-    /// The six lines the self-check writes, top to bottom.
-    pub check_lines: Vec<u32>,
-    pub update_status: u32,
+    /// The six steps the self-check writes: name, verdict and detail for each, top to bottom.
+    pub check_lines: Vec<(u32, u32, u32)>,
 
     pub heading_about: u32,
     pub about_body: u32,
@@ -378,25 +377,37 @@ impl Dock {
         );
         let mut check_lines = Vec::with_capacity(layout::CHECK_COUNT);
         for index in 0..layout::CHECK_COUNT {
-            check_lines.push(line(
+            let top = layout::STEP_Y + index as i32 * layout::STEP_H;
+            let name = line(
                 updates_page,
                 "",
-                CONTENT_X,
-                layout::CHECK_LINES_Y + index as i32 * layout::CHECK_LINE_H,
-                780,
-                layout::CHECK_LINE_H,
+                layout::STEP_NAME.x,
+                top,
+                layout::STEP_NAME.w,
+                layout::STEP_NAME.h,
                 crate::theme::Style::Quiet,
-            ));
+            );
+            let verdict = line(
+                updates_page,
+                "",
+                layout::STEP_VERDICT.x,
+                top,
+                layout::STEP_VERDICT.w,
+                layout::STEP_VERDICT.h,
+                crate::theme::Style::Quiet,
+            );
+            // A paragraph wraps inside its column, so a long detail never leaves the page.
+            let detail = line(
+                updates_page,
+                "",
+                layout::STEP_DETAIL.x,
+                top,
+                layout::STEP_DETAIL.w,
+                layout::STEP_DETAIL.h,
+                crate::theme::Style::Paragraph,
+            );
+            check_lines.push((name, verdict, detail));
         }
-        let update_status = line(
-            updates_page,
-            "",
-            layout::CHECK_SUMMARY.x,
-            layout::CHECK_SUMMARY.y,
-            layout::CHECK_SUMMARY.w,
-            layout::CHECK_SUMMARY.h,
-            crate::theme::Style::Paragraph,
-        );
 
         // ---- About ------------------------------------------------------
         let heading_about = line(about_page, "About", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
@@ -505,7 +516,6 @@ impl Dock {
             btn_get_image,
             btn_check_all,
             check_lines,
-            update_status,
             heading_about,
             about_body,
             btn_repo,
