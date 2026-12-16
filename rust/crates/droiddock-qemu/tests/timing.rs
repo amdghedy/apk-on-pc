@@ -25,12 +25,13 @@ fn ready_machine() -> FakeSystem {
 
 #[test]
 fn the_seconds_to_reachable_are_logged_and_shown_in_the_status() {
-    // The guest answers adb on the third and fourth adb calls: connect, then get-state.
+    // The two calls the engine makes to ask: connect, then the list of devices, which shows the
+    // guest as online.
     let machine = Rc::new(
         ready_machine()
             .at_millis(1_000_000)
-            .answer_run(Ok((0, "connected".to_string())))
-            .answer_run(Ok((0, "device".to_string()))),
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n127.0.0.1:5555\tdevice\n".to_string()))),
     );
     let engine = QemuEngine::new(paths(), Box::new(machine.clone()));
 

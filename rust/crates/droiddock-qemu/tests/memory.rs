@@ -118,8 +118,8 @@ fn a_guest_that_starts_over_twice_is_not_called_a_slow_boot() {
     machine.clock.set(1_060_000);
     let status = engine.status();
     assert_eq!(status.state, GuestState::Unreachable);
-    assert!(status.detail.as_str().contains("started over 2 times"), "{}", status.detail.as_str());
-    assert!(status.detail.as_str().contains("memory"), "{}", status.detail.as_str());
+    assert!(status.detail.as_str().contains("restarted 2 times"), "{}", status.detail.as_str());
+    assert!(status.detail.as_str().contains("Memory"), "{}", status.detail.as_str());
 }
 
 #[test]

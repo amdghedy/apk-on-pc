@@ -331,6 +331,20 @@ impl Dock {
             GuestState::Unreachable => "Android is not answering",
             GuestState::NotRunning => "Android is not running",
         });
+        // While Android is starting, the backend line carries the clock. A number that changes is
+        // the difference between waiting and thinking it has died, so it is written every tick,
+        // and the sentence names the stage: adb not there, adb waiting, or reachable. It steps
+        // aside while a download is running, because that line is the download's.
+        let starting = status.state == GuestState::Starting;
+        if starting && !self.jobs.is_busy() {
+            self.message(status.detail.as_str());
+        }
+        // The one sentence worth keeping: how long the boot actually took, said once, at the
+        // moment it stops starting.
+        if status.state == GuestState::Running && self.was_starting.replace(false) {
+            self.message(status.detail.as_str());
+        }
+        self.was_starting.set(starting);
         if status.state == GuestState::Unreachable && !self.complained.get() {
             self.complained.set(true);
             self.fail(status.detail.as_str());

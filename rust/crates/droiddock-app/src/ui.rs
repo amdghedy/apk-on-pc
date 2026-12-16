@@ -44,6 +44,9 @@ pub struct Dock {
     pub image_progress: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
     /// Whether the person has already been told the guest is not answering.
     pub complained: std::cell::Cell<bool>,
+    /// Whether the guest was starting on the previous tick, so the sentence that says how long
+    /// the boot took is written once rather than on every tick.
+    pub was_starting: std::cell::Cell<bool>,
     /// Work that happens on a thread of its own, so a download never freezes the window.
     pub jobs: crate::jobs::Jobs,
     #[allow(dead_code)]
@@ -505,6 +508,7 @@ impl Dock {
 
         Dock {
             showing: std::cell::Cell::new(View::Apps),
+            was_starting: std::cell::Cell::new(false),
             image_progress: std::sync::Arc::new(std::sync::Mutex::new((0, 0))),
             window,
             engine,

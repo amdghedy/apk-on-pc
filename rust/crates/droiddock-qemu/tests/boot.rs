@@ -169,13 +169,13 @@ fn status_tells_the_three_states_apart() {
     let idle = Rc::new(ready_machine());
     assert_eq!(engine_with(&idle).status().state, GuestState::NotRunning);
 
-    // Running, but adb has not seen it yet.
+    // Running, but adb has not seen it yet: the list is the answer, and it is empty.
     let starting = Rc::new(
         ready_machine()
             .with_file("/dd/engine/guest.pid", "4242\n")
             .with_alive(4242)
-            .answer_run(Ok((0, "connected".to_string())))
-            .answer_run(Ok((0, "offline".to_string()))),
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n\n".to_string()))),
     );
     assert_eq!(engine_with(&starting).status().state, GuestState::Starting);
 
@@ -184,12 +184,78 @@ fn status_tells_the_three_states_apart() {
         ready_machine()
             .with_file("/dd/engine/guest.pid", "4242\n")
             .with_alive(4242)
-            .answer_run(Ok((0, "connected".to_string())))
-            .answer_run(Ok((0, "device".to_string()))),
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n127.0.0.1:5555\tdevice\n".to_string()))),
     );
     let status = engine_with(&running).status();
     assert_eq!(status.state, GuestState::Running);
-    assert!(status.detail.as_str().contains("4242"), "{}", status.detail.as_str());
+    assert!(status.detail.as_str().contains("reachable"), "{}", status.detail.as_str());
+}
+
+#[test]
+fn a_boot_that_succeeds_says_how_long_it_took_and_writes_it_down() {
+    // The guest was started 125 seconds ago by the fake clock, and adb answers now.
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .with_file("/dd/engine/boot-start.txt", "4242 1000\n")
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n127.0.0.1:5555\tdevice\n".to_string()))),
+    );
+    // The fake clock says 126 seconds have passed since the guest was started at 1 second.
+    machine.clock.set(126_000);
+    let status = engine_with(&machine).status();
+    assert_eq!(status.state, GuestState::Running);
+    assert!(
+        status.detail.as_str().contains("reachable after 125 seconds"),
+        "{}",
+        status.detail.as_str()
+    );
+    let log = machine.read_text(&PathBuf::from("/dd/RunAPKPC-boot-times.log")).unwrap_or_default();
+    assert!(log.contains("seconds_to_adb=125"), "{log}");
+}
+
+#[test]
+fn a_guest_that_is_not_there_is_never_called_reachable() {
+    // The exact text adb prints when the device does not exist. A search for the word "device"
+    // finds it, which is how a guest that was not running came to be reported as reachable.
+    let machine = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "failed to connect to '127.0.0.1:5555': Connection refused".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n\n".to_string()))),
+    );
+    let status = engine_with(&machine).status();
+    assert_eq!(status.state, GuestState::Starting, "{}", status.detail.as_str());
+    assert!(!status.detail.as_str().contains("reachable"), "{}", status.detail.as_str());
+}
+
+#[test]
+fn the_starting_line_says_how_long_it_has_been_and_which_stage_it_is_in() {
+    let found = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n127.0.0.1:5555\toffline\n".to_string()))),
+    );
+    let status = engine_with(&found).status();
+    assert_eq!(status.state, GuestState::Starting);
+    let line = status.detail.as_str();
+    assert!(line.starts_with("Android is starting: "), "{line}");
+    assert!(line.contains("adb found it and is waiting"), "{line}");
+
+    let unseen = Rc::new(
+        ready_machine()
+            .with_file("/dd/engine/guest.pid", "4242\n")
+            .with_alive(4242)
+            .answer_run(Ok((0, "connected to 127.0.0.1:5555".to_string())))
+            .answer_run(Ok((0, "List of devices attached\n\n".to_string()))),
+    );
+    let line = engine_with(&unseen).status().detail.as_str().to_string();
+    assert!(line.contains("adb has not found it yet"), "{line}");
 }
 
 #[test]
@@ -202,7 +268,11 @@ fn a_running_guest_without_adb_is_not_claimed_to_be_reachable() {
     );
     let status = engine_with(&machine).status();
     assert_eq!(status.state, GuestState::Starting);
-    assert!(status.detail.as_str().contains("adb is missing"), "{}", status.detail.as_str());
+    assert!(
+        status.detail.as_str().contains("adb is not in platform-tools yet"),
+        "{}",
+        status.detail.as_str()
+    );
 }
 
 #[test]

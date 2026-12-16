@@ -60,7 +60,51 @@ pub struct QemuEngine {
 }
 
 /// How long a guest may run without answering adb before it is called unreachable.
-const UNREACHABLE_AFTER_SECS: u64 = 600;
+/// Ten minutes of a guest that has never answered adb is worth a warning, not a verdict: a first
+/// boot on a machine with no acceleration can genuinely take that long.
+const WARN_AFTER_SECS: u64 = 600;
+/// Fifteen minutes is the verdict. That sits above the slowest first boot anybody has reported
+/// for an Android guest under software emulation.
+const UNREACHABLE_AFTER_SECS: u64 = 900;
+
+/// How far adb has got with the guest. Three different problems, and a person watching a slow
+/// first boot should be able to tell which one they are in without reading a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdbStage {
+    /// adb.exe is not there at all, so nothing can be asked.
+    Missing,
+    /// adb is there and has not seen the guest yet.
+    NotSeen,
+    /// adb has the address and the guest is not answering on it yet: it is booting.
+    Found,
+    /// adb has the guest and it answers.
+    Online,
+}
+
+/// "3 min 12 s", or "48 s" before the first minute is up.
+pub fn elapsed_words(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    let rest = seconds % 60;
+    match (minutes, rest) {
+        (0, s) => format!("{s} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
+    }
+}
+
+/// The line the window shows while Android is starting: how long it has been, and which of the
+/// three stages it is in. It has to fit one footer line, so it says the time and the stage and
+/// nothing else.
+pub fn starting_words(seconds: u64, stage: AdbStage) -> String {
+    let time = elapsed_words(seconds);
+    let stage = match stage {
+        AdbStage::Missing => "adb is not in platform-tools yet",
+        AdbStage::NotSeen => "adb has not found it yet",
+        AdbStage::Found => "adb found it and is waiting for Android",
+        AdbStage::Online => "adb answers, so Android is nearly up",
+    };
+    format!("Android is starting: {time}. {stage}.")
+}
 
 /// How long the guest gets to connect for a state transfer before the transfer is called failed.
 /// A guest that is being resumed connects at once; one that is being saved connects as soon as it
@@ -346,16 +390,44 @@ impl QemuEngine {
         format!("127.0.0.1:{}", self.config().port)
     }
 
-    /// Ask the guest whether it is answering. `None` means adb could not be asked at all.
-    fn adb_state(&self) -> Option<bool> {
-        let adb = self.adb()?;
+    /// How far adb has got with the guest, which is the stage a person watching a slow first boot
+    /// needs to be told. `adb devices` is the list the answer comes from: it is the only place that
+    /// says whether the address is there and whether it is online, offline or not answering yet.
+    ///
+    /// This used to be `get-state` and a search for the word "device", which is true of
+    /// "error: device '127.0.0.1:5555' not found" as well: a guest that did not exist was called
+    /// reachable, and a window that says Android is running while nothing is running is the worst
+    /// kind of wrong.
+    pub fn adb_stage(&self) -> AdbStage {
+        let Some(adb) = self.adb() else {
+            return AdbStage::Missing;
+        };
         let address = self.address();
         let _ = self.system.run(&adb, &["connect".to_string(), address.clone()]);
-        let (_, output) = self
-            .system
-            .run(&adb, &["-s".to_string(), address, "get-state".to_string()])
-            .ok()?;
-        Some(output.contains("device"))
+        let Ok((_, listing)) = self.system.run(&adb, &["devices".to_string()]) else {
+            return AdbStage::NotSeen;
+        };
+        for line in listing.lines() {
+            let mut fields = line.split_whitespace();
+            if fields.next() != Some(address.as_str()) {
+                continue;
+            }
+            return match fields.next() {
+                Some("device") => AdbStage::Online,
+                Some("offline") | Some("unauthorized") | Some("authorizing") => AdbStage::Found,
+                _ => AdbStage::NotSeen,
+            };
+        }
+        AdbStage::NotSeen
+    }
+
+    /// Ask the guest whether it is answering. `None` means adb could not be asked at all.
+    fn adb_state(&self) -> Option<bool> {
+        match self.adb_stage() {
+            AdbStage::Missing => None,
+            AdbStage::Online => Some(true),
+            AdbStage::NotSeen | AdbStage::Found => Some(false),
+        }
     }
 
     /// The argument list, exactly as the engine script has been passing it.
@@ -907,18 +979,19 @@ impl Engine for QemuEngine {
                 0
             }
         };
-        match self.adb_state() {
-            Some(true) => {
+        // Asked once. The stage decides both the state and the sentence, and asking adb twice for
+        // it made the second answer a different one.
+        let stage = self.adb_stage();
+        match stage {
+            AdbStage::Online => {
                 let measured = self.record_boot_time(pid);
                 let detail = match measured {
-                    Some(seconds) => format!(
-                        "Android is running and reachable after {seconds} seconds (process {pid}). Logged to RunAPKPC-boot-times.log."
-                    ),
+                    Some(seconds) => format!("Android is running and reachable after {seconds} seconds."),
                     None => format!("Android is running and reachable (process {pid})."),
                 };
                 GuestStatus { state: GuestState::Running, detail: Message::new(&detail) }
             }
-            Some(false) => {
+            AdbStage::NotSeen | AdbStage::Found => {
                 self.watch();
                 let restarts = self.resets();
                 let asked = self.config().memory_mb;
@@ -929,46 +1002,49 @@ impl Engine for QemuEngine {
                     GuestStatus {
                         state: GuestState::Unreachable,
                         detail: Message::new(&format!(
-                            "Android has started over {restarts} times in {} minutes and has not come up. A guest that does that is usually short of memory: it is asked for {asked} MB. Lower Memory on the Settings page, or check that the image in the images folder is the one you meant.",
-                            (seen_for / 60).max(1)
+                            "Android restarted {restarts} times and never came up; lower Memory in Settings."
                         )),
                     }
                 } else if restarts == 1 {
                     GuestStatus {
                         state: GuestState::Starting,
                         detail: Message::new(&format!(
-                            "Android started over once after {seen_for} seconds (process {pid}) and is booting again. That often means it cannot get the {asked} MB it asks for; if it starts over again, lower Memory on the Settings page."
+                            "Android started over once and is booting again; it may not get its {asked} MB."
                         )),
                     }
                 } else if seen_for >= UNREACHABLE_AFTER_SECS {
                     GuestStatus {
                         state: GuestState::Unreachable,
                         detail: Message::new(&format!(
-                            "Android has been running for {} minutes (process {pid}) and has never answered adb, so nothing can be installed or opened. Stop it, then check that the images folder holds a working image.",
+                            "Android has run {} minutes and adb never answered; stop it and check the image.",
                             seen_for / 60
+                        )),
+                    }
+                } else if seen_for >= WARN_AFTER_SECS {
+                    GuestStatus {
+                        state: GuestState::Starting,
+                        detail: Message::new(&format!(
+                            "{} so far. A slow first start can take this long; give it five more.",
+                            elapsed_words(seen_for)
                         )),
                     }
                 } else {
                     GuestStatus {
                         state: GuestState::Starting,
-                        detail: Message::new(&format!(
-                            "Android is starting (process {pid}). It is not answering adb yet; the first boot takes several minutes."
-                        )),
+                        detail: Message::new(&starting_words(seen_for, stage)),
                     }
                 }
             }
-            None if seen_for >= UNREACHABLE_AFTER_SECS => GuestStatus {
+            AdbStage::Missing if seen_for >= UNREACHABLE_AFTER_SECS => GuestStatus {
                 state: GuestState::Unreachable,
                 detail: Message::new(&format!(
-                    "Android has been running for {} minutes (process {pid}) and adb has never been usable, so nothing can be installed or opened. adb.exe belongs in platform-tools beside the exe.",
+                    "Android has run {} minutes and adb is not installed; put adb.exe in platform-tools.",
                     seen_for / 60
                 )),
             },
-            None => GuestStatus {
+            AdbStage::Missing => GuestStatus {
                 state: GuestState::Starting,
-                detail: Message::new(&format!(
-                    "Android is running (process {pid}). adb is missing, so nothing can be installed or opened."
-                )),
+                detail: Message::new(&starting_words(seen_for, AdbStage::Missing)),
             },
         }
     }
