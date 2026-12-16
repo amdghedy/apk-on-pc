@@ -65,9 +65,18 @@ pub trait System {
 
     /// Start moving the guest's state over a loopback socket on `port`.
     ///
-    /// The listener is bound before this returns, so the guest can be told the port immediately
-    /// and cannot connect before anything is listening. The transfer itself runs on its own
-    /// thread: a state is gigabytes and must not be moved on the window's thread.
+    /// The two directions are not symmetrical, and getting them the wrong way round makes the
+    /// feature fail in a way that looks like a QEMU fault:
+    ///
+    /// * Saving: `migrate tcp:host:port` makes QEMU the source, so it connects to us. The listener
+    ///   is bound before this returns, so the guest can be told the port at once and cannot
+    ///   connect before something is listening.
+    /// * Resuming: `-incoming tcp:host:port` makes QEMU the destination, and QEMU binds the port
+    ///   and waits. We connect to it and send the state. Binding it here would make QEMU refuse
+    ///   with "Failed to find an available port".
+    ///
+    /// Either way the bytes move on their own thread: a state is large and must not be moved on
+    /// the window's thread.
     fn move_state(
         &self,
         path: &Path,
@@ -295,48 +304,74 @@ impl System for RealSystem {
         direction: Direction,
         limit: std::time::Duration,
     ) -> Result<Box<dyn Pending>, String> {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|error| {
-            format!("the state socket could not be opened on port {port}: {error}")
-        })?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|error| format!("the state socket would not go quiet: {error}"))?;
         let path = path.to_path_buf();
-        let handle = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + limit;
-            let mut socket = loop {
-                match listener.accept() {
-                    Ok((socket, _)) => break socket,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        if std::time::Instant::now() >= deadline {
-                            return Err(String::from("the guest never connected to the state socket"));
+        match direction {
+            Direction::IntoFile => {
+                // Bound here, in the caller, so the guest cannot be told the port before
+                // something is listening on it.
+                let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|error| {
+                    format!("the state socket could not be opened on port {port}: {error}")
+                })?;
+                listener
+                    .set_nonblocking(true)
+                    .map_err(|error| format!("the state socket would not go quiet: {error}"))?;
+                let handle = std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + limit;
+                    let mut socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                if std::time::Instant::now() >= deadline {
+                                    return Err(String::from(
+                                        "the guest never connected to the state socket",
+                                    ));
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                            }
+                            Err(error) => return Err(format!("the state socket failed: {error}")),
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    Err(error) => return Err(format!("the state socket failed: {error}")),
-                }
-            };
-            let _ = socket.set_nonblocking(false);
-            match direction {
-                Direction::IntoFile => {
+                    };
+                    let _ = socket.set_nonblocking(false);
                     let mut file = std::fs::File::create(&path)
                         .map_err(|error| format!("{}: {error}", path.display()))?;
                     let moved = std::io::copy(&mut socket, &mut file)
                         .map_err(|error| format!("the state could not be written: {error}"))?;
                     // A state that is not on the disk is not saved, so this is part of saving.
-                    file.sync_all()
-                        .map_err(|error| format!("the state could not be flushed to the disk: {error}"))?;
+                    file.sync_all().map_err(|error| {
+                        format!("the state could not be flushed to the disk: {error}")
+                    })?;
                     Ok(moved)
-                }
-                Direction::OutOfFile => {
+                });
+                Ok(Box::new(Transfer { handle: Some(handle) }))
+            }
+            Direction::OutOfFile => {
+                // Nothing to bind: QEMU was started with -incoming on this port and is the one
+                // listening. It needs a moment to get there, so the connect is retried.
+                let handle = std::thread::spawn(move || {
+                    let deadline = std::time::Instant::now() + limit;
+                    let mut socket = loop {
+                        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                            Ok(socket) => break socket,
+                            Err(error) => {
+                                if std::time::Instant::now() >= deadline {
+                                    return Err(format!(
+                                        "the guest never accepted the state on port {port}: {error}"
+                                    ));
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                            }
+                        }
+                    };
+                    let _ = socket.set_nonblocking(false);
                     let mut file = std::fs::File::open(&path)
                         .map_err(|error| format!("{}: {error}", path.display()))?;
-                    std::io::copy(&mut file, &mut socket)
-                        .map_err(|error| format!("the state could not be handed to the guest: {error}"))
-                }
+                    std::io::copy(&mut file, &mut socket).map_err(|error| {
+                        format!("the state could not be handed to the guest: {error}")
+                    })
+                });
+                Ok(Box::new(Transfer { handle: Some(handle) }))
             }
-        });
-        Ok(Box::new(Transfer { handle: Some(handle) }))
+        }
     }
 }
 
@@ -446,5 +481,72 @@ mod tests {
         std::fs::write(&blocked, b"a file, not a folder").unwrap();
         let chosen = working_directory(&program, &blocked);
         assert_eq!(chosen, root.join("qemu"));
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn temp_state(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// QEMU's `-incoming tcp:` form is the destination: QEMU binds the port and waits, so this
+    /// side connects and sends. Getting this backwards makes QEMU refuse to start at all with
+    /// "Failed to find an available port", which is how the mistake was found.
+    #[test]
+    fn resuming_connects_to_a_guest_that_is_listening() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let received = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = received.clone();
+        std::thread::spawn(move || {
+            if let Ok((mut socket, _)) = listener.accept() {
+                let mut buffer = Vec::new();
+                let _ = socket.read_to_end(&mut buffer);
+                *sink.lock().unwrap() = buffer;
+            }
+        });
+
+        let path = temp_state("runapkpc-resume-test.bin");
+        std::fs::write(&path, b"guest state here").unwrap();
+        let mut moving = RealSystem
+            .move_state(&path, port, Direction::OutOfFile, std::time::Duration::from_secs(5))
+            .expect("a transfer");
+        assert_eq!(moving.wait().expect("it should move"), 16);
+        assert_eq!(&*received.lock().unwrap(), b"guest state here");
+    }
+
+    /// Saving is the other way round: `migrate tcp:` makes QEMU the source, so this side listens
+    /// and the guest connects to it.
+    #[test]
+    fn saving_listens_and_takes_what_the_guest_sends() {
+        let port = RealSystem.free_port().expect("a free port");
+        let path = temp_state("runapkpc-save-test.bin");
+        let mut moving = RealSystem
+            .move_state(&path, port, Direction::IntoFile, std::time::Duration::from_secs(5))
+            .expect("a transfer");
+
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the socket");
+        socket.write_all(b"state bytes").expect("it should send");
+        drop(socket);
+
+        assert_eq!(moving.wait().expect("it should move"), 11);
+        assert_eq!(std::fs::read(&path).unwrap(), b"state bytes");
+    }
+
+    #[test]
+    fn a_guest_that_never_connects_is_a_sentence_not_a_hang() {
+        let port = RealSystem.free_port().expect("a free port");
+        let path = temp_state("runapkpc-noshow-test.bin");
+        let mut moving = RealSystem
+            .move_state(&path, port, Direction::IntoFile, std::time::Duration::from_millis(300))
+            .expect("a transfer");
+        let error = moving.wait().unwrap_err();
+        assert!(error.contains("never connected"), "{error}");
     }
 }

@@ -682,6 +682,13 @@ impl QemuEngine {
                     "Android did not take the saved state: {why}."
                 )));
             }
+            if !self.let_guest_go_for_real() {
+                let _ = self.system.kill(pid);
+                self.system.remove(&self.pid_path());
+                return Err(EngineError::refused(
+                    "Android took the saved state but would not start running again",
+                ));
+            }
         }
 
         let _ = self.system.write_text(
@@ -699,8 +706,31 @@ impl QemuEngine {
         }
     }
 
+    /// After a save that did not work, the guest was held still. Let it go.
     fn let_guest_go(&self) {
         let _ = self.tell_guest("{\"execute\":\"cont\"}");
+    }
+
+    /// Let a guest that has just taken a saved state start running, and say whether it did.
+    ///
+    /// A state is saved with the guest held still, so a guest that has just taken one is paused.
+    /// Without this it sits there frozen with a perfect state, which looks exactly like a resume
+    /// that failed. The socket may not be up yet the first time, since the guest has only just
+    /// started, so it is opened here and tried once more before the resume is called failed.
+    fn let_guest_go_for_real(&self) -> bool {
+        for attempt in 0..2 {
+            if attempt > 0 {
+                self.monitor.replace(None);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            self.watch();
+            if let Ok(reply) = self.tell_guest("{\"execute\":\"cont\"}") {
+                if reply.contains("return") {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
 }
@@ -961,8 +991,8 @@ impl Engine for QemuEngine {
     }
 
 
-    /// After a save that did not work, the guest was held still. Let it go.
-
+    /// Stop the guest. The state is saved before this is called, by the window, because a guest
+    /// that is being put down anyway is the moment its state is worth keeping.
     fn stop(&self) -> Result<(), EngineError> {
         self.monitor.replace(None);
         self.resets.set(0);

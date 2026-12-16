@@ -131,6 +131,15 @@ fn a_start_with_a_state_file_resumes_it() {
     assert_eq!(moves.len(), 1, "{moves:?}");
     assert_eq!(moves[0].0, Direction::OutOfFile, "the file is handed to the guest");
     assert_eq!(moves[0].1, state_path());
+    drop(moves);
+
+    // A state is saved with the guest held still, so a guest that has just taken one is paused
+    // until it is told to carry on. Without this it looks exactly like a resume that failed.
+    let commands = machine.monitor_commands();
+    assert!(
+        commands.iter().any(|c| c.contains("\"cont\"")),
+        "the resumed guest was never let go: {commands:?}"
+    );
 }
 
 #[test]

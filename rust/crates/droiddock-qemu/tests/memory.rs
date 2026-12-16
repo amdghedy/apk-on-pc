@@ -7,7 +7,6 @@
 use droiddock_core::engine::{Engine, GuestState, ItemState};
 use droiddock_core::EnginePaths;
 use droiddock_qemu::fake_system::FakeSystem;
-use droiddock_qemu::system::System;
 use droiddock_qemu::QemuEngine;
 use std::rc::Rc;
 
