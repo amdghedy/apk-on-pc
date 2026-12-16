@@ -198,6 +198,13 @@ struct Point {
 }
 
 #[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Size {
+    cx: i32,
+    cy: i32,
+}
+
+#[repr(C)]
 #[derive(Default)]
 struct Paint {
     hdc: Hdc,
@@ -239,6 +246,7 @@ extern "system" {
     fn GetCursorPos(point: *mut Point) -> i32;
     fn ScreenToClient(hwnd: Hwnd, point: *mut Point) -> i32;
     fn DrawTextW(dc: Hdc, text: *const u16, len: i32, rect: *mut Rect, flags: u32) -> i32;
+    fn GetTextExtentPoint32W(dc: Hdc, text: *const u16, len: i32, size: *mut Size) -> i32;
     fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
     fn BeginPaint(hwnd: Hwnd, paint: *mut Paint) -> Hdc;
     fn EndPaint(hwnd: Hwnd, paint: *const Paint) -> i32;
@@ -336,6 +344,7 @@ pub fn apply(window: &nwg::Window) {
     let previous = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, entry as usize as isize) };
     PREVIOUS.store(previous, Ordering::Relaxed);
     crate::trace::line("window procedure wrapped: painting and input are handled here");
+    start_watchdog();
     repaint();
 }
 
@@ -393,21 +402,18 @@ fn paint_surfaces(dc: Hdc, client: Rect) {
     }
 }
 
-fn paint_lines(dc: Hdc, held: &Scene) {
+fn draw_line(dc: Hdc, line: &scene::Line) {
+    if line.text.is_empty() {
+        return;
+    }
     unsafe {
         SetBkMode(dc, TRANSPARENT);
-        for line in held.lines.iter().filter(|line| line.visible) {
-            if line.text.is_empty() {
-                continue;
-            }
-            SelectObject(dc, font(pixels(line.style), weight(line.style)));
-            SetTextColor(dc, colour(ink_of(line.style)));
-            let shown: Vec<u16> = line.text.encode_utf16().collect();
-            let mut area = win(line.rect);
-            area.right = area.right.max(area.left + 1);
-            DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, flags(line.style));
-        }
+        SelectObject(dc, font(pixels(line.style), weight(line.style)));
+        SetTextColor(dc, colour(ink_of(line.style)));
     }
+    let mut area = win(line.rect);
+    area.right = area.right.max(area.left + 1);
+    draw_text(dc, &line.text, area, flags(line.style));
 }
 
 /// The colour behind a rectangle of the window: the panel in the sidebar and the footer strip, the
@@ -423,6 +429,97 @@ fn behind(x: i32, y: i32) -> [u8; 3] {
 /// A corner radius that suits the control's height.
 fn radius(height: i32) -> i32 {
     (height / 4).clamp(6, 12)
+}
+
+/// Draw one run of text.
+///
+/// An empty string is never handed to Windows. `Vec::new().as_ptr()` is a dangling pointer, and
+/// asking GDI to draw a zero-length string at it is asking for trouble: the Store page was the
+/// only page with a field, the field starts empty, and that page was the only one whose frame never
+/// finished. Nothing to draw is answered here, before the call.
+fn draw_text(dc: Hdc, text: &str, area: Rect, flags: u32) -> i32 {
+    let shown: Vec<u16> = text.encode_utf16().collect();
+    if shown.is_empty() {
+        return 0;
+    }
+    let mut area = area;
+    unsafe { DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, flags) }
+}
+
+/// How wide a run of text is. `DrawText` answers with the height, so the caret cannot be placed
+/// from its result.
+fn text_width(dc: Hdc, text: &str) -> i32 {
+    let shown: Vec<u16> = text.encode_utf16().collect();
+    if shown.is_empty() {
+        return 0;
+    }
+    let mut size = Size::default();
+    unsafe { GetTextExtentPoint32W(dc, shown.as_ptr(), shown.len() as i32, &mut size) };
+    size.cx
+}
+
+/// What the frame is doing right now, so a frame that never comes back can still say where it
+/// stopped. A window that hangs cannot write anything itself, so a thread beside it does the
+/// writing.
+#[derive(Clone, Copy)]
+struct Step {
+    kind: &'static str,
+    id: u32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+const NO_STEP: Step = Step {
+    kind: "nothing",
+    id: 0,
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+};
+
+static STEP: Mutex<Step> = Mutex::new(NO_STEP);
+static IN_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BEAT: AtomicU64 = AtomicU64::new(0);
+static STUCK_REPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn at_step(kind: &'static str, id: u32, rect: scene::Rect) {
+    if let Ok(mut held) = STEP.lock() {
+        *held = Step {
+            kind,
+            id,
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        };
+    }
+    BEAT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Watch the frame from outside. If one frame has been running for seconds without reaching its
+/// next step, write down the step it is on, once, and keep the window as it is.
+fn start_watchdog() {
+    std::thread::spawn(|| {
+        let mut last = 0u64;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            let beat = BEAT.load(Ordering::Relaxed);
+            if IN_FRAME.load(Ordering::Relaxed) && beat == last {
+                if !STUCK_REPORTED.swap(true, Ordering::Relaxed) {
+                    let step = STEP.lock().map(|held| *held).unwrap_or(NO_STEP);
+                    crate::trace::problem(&format!(
+                        "one frame has been running for 4 seconds and has not moved: it stopped at {} (id {}) at {},{} {},{}",
+                        step.kind, step.id, step.left, step.top, step.right, step.bottom
+                    ));
+                }
+            }
+            last = beat;
+        }
+    });
 }
 
 fn draw_button(dc: Hdc, item: &scene::Button) {
@@ -471,18 +568,16 @@ fn draw_button(dc: Hdc, item: &scene::Button) {
         SelectObject(dc, font(15, if item.role == Role::Primary { 600 } else { 400 }));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, colour(ink));
-        let shown: Vec<u16> = item.label.encode_utf16().collect();
-        let mut area = Rect {
-            left: item.rect.left + 10,
-            top: item.rect.top,
-            right: item.rect.right - 10,
-            bottom: item.rect.bottom,
-        };
-        DrawTextW(
+        at_step("the caption of a button", item.id, item.rect);
+        draw_text(
             dc,
-            shown.as_ptr(),
-            shown.len() as i32,
-            &mut area,
+            &item.label,
+            Rect {
+                left: item.rect.left + 10,
+                top: item.rect.top,
+                right: item.rect.right - 10,
+                bottom: item.rect.bottom,
+            },
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
@@ -525,20 +620,13 @@ fn draw_table(dc: Hdc, item: &scene::Table) {
         SelectObject(dc, font(12, 600));
         SetTextColor(dc, colour(MUTED));
         for (name, width) in &item.columns {
-            let shown: Vec<u16> = name.encode_utf16().collect();
-            let mut area = Rect {
+            let caption = Rect {
                 left: x,
                 top: area.top,
                 right: x + width - 12,
                 bottom: header.bottom,
             };
-            DrawTextW(
-                dc,
-                shown.as_ptr(),
-                shown.len() as i32,
-                &mut area,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
+            draw_text(dc, name, caption, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             x += width;
         }
         let rule = Rect {
@@ -568,20 +656,13 @@ fn draw_table(dc: Hdc, item: &scene::Table) {
             SetTextColor(dc, colour(INK));
             for (column, (_, width)) in item.columns.iter().enumerate() {
                 let cell = row.get(column).map(String::as_str).unwrap_or("");
-                let shown: Vec<u16> = cell.encode_utf16().collect();
-                let mut cell_area = Rect {
+                let cell_area = Rect {
                     left: x,
                     top,
                     right: x + width - 12,
                     bottom: top + ROW_HEIGHT,
                 };
-                DrawTextW(
-                    dc,
-                    shown.as_ptr(),
-                    shown.len() as i32,
-                    &mut cell_area,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
+                draw_text(dc, cell, cell_area, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 x += width;
             }
         }
@@ -590,6 +671,7 @@ fn draw_table(dc: Hdc, item: &scene::Table) {
 
 fn draw_field(dc: Hdc, item: &scene::Field) {
     let area = win(item.rect);
+    at_step("the box of a field", item.id, item.rect);
     unsafe {
         FillRect(dc, &area, brush(behind(item.rect.left, item.rect.top)));
         let corner = radius(item.rect.height());
@@ -613,20 +695,19 @@ fn draw_field(dc: Hdc, item: &scene::Field) {
         SelectObject(dc, font(15, 400));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, colour(INK));
-        let shown: Vec<u16> = item.value.encode_utf16().collect();
-        let mut area = Rect {
-            left: item.rect.left + 10,
-            top: item.rect.top,
-            right: item.rect.right - 10,
-            bottom: item.rect.bottom,
-        };
-        let width = DrawTextW(
+        at_step("the text of a field", item.id, item.rect);
+        draw_text(
             dc,
-            shown.as_ptr(),
-            shown.len() as i32,
-            &mut area,
+            &item.value,
+            Rect {
+                left: item.rect.left + 10,
+                top: item.rect.top,
+                right: item.rect.right - 10,
+                bottom: item.rect.bottom,
+            },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
+        let width = text_width(dc, &item.value);
         if item.focused {
             // A caret after what has been typed. It does not blink: it says the field is the one
             // that will take the next key.
@@ -643,17 +724,25 @@ fn draw_field(dc: Hdc, item: &scene::Field) {
 
 /// One frame. Everything is read from one borrow of the scene, so a frame cannot show half a page.
 fn paint_frame(dc: Hdc, client: Rect, held: &Scene) {
+    at_step("the background", 0, scene::Rect::default());
     paint_surfaces(dc, client);
     for item in held.tables.iter().filter(|item| item.visible) {
+        at_step("a table", item.id, item.rect);
         draw_table(dc, item);
     }
-    paint_lines(dc, held);
+    for line in held.lines.iter().filter(|line| line.visible) {
+        at_step("a line", line.id, line.rect);
+        draw_line(dc, line);
+    }
     for item in held.fields.iter().filter(|item| item.visible) {
+        at_step("a field", item.id, item.rect);
         draw_field(dc, item);
     }
     for item in held.buttons.iter().filter(|item| item.visible) {
+        at_step("a button", item.id, item.rect);
         draw_button(dc, item);
     }
+    at_step("the end of the frame", 0, scene::Rect::default());
 }
 
 fn cursor(hwnd: Hwnd) -> (i32, i32) {
@@ -707,12 +796,15 @@ fn window_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
             unsafe { GetClientRect(hwnd, &mut client) };
             let held = scene::lock();
             let (lines, buttons, fields, tables) = held.counts();
+            IN_FRAME.store(true, Ordering::Relaxed);
+            STUCK_REPORTED.store(false, Ordering::Relaxed);
             // Written before the drawing and after it, so a frame that stops half way says so:
             // the last line of the trace is then "drawing" with no "drawn" after it.
             crate::trace::line(&format!(
                 "paint {frame} drawing: {lines} lines, {buttons} buttons, {fields} fields, {tables} tables"
             ));
             paint_frame(dc, client, &held);
+            IN_FRAME.store(false, Ordering::Relaxed);
             drop(held);
             unsafe { EndPaint(hwnd, &state) };
             crate::trace::line(&format!("paint {frame} drawn"));
