@@ -20,6 +20,13 @@ use std::path::{Path, PathBuf};
 pub trait Fetch {
     /// The whole body, or a sentence explaining why not.
     fn get(&mut self, url: &str) -> Result<Vec<u8>, String>;
+
+    /// The same body written straight to a file, for the things too big to hold in memory. Returns
+    /// how many bytes were written. A fetcher that cannot do this says so rather than trying.
+    fn get_to(&mut self, url: &str, path: &std::path::Path) -> Result<u64, String> {
+        let _ = (url, path);
+        Err(String::from("this fetcher cannot write a download to a file"))
+    }
 }
 
 /// The Store, holding whatever catalogue has been read so far.

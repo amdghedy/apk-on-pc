@@ -9,9 +9,11 @@
 //! calls. What changes is that it is Rust now, with no PowerShell in the path.
 
 pub mod fake_fetch;
+pub mod image;
 pub mod fake_system;
 pub mod link;
 pub mod qmp;
+pub mod selfcheck;
 pub mod system;
 pub mod tools;
 

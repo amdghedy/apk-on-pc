@@ -28,6 +28,12 @@ impl ScriptedFetch {
         self
     }
 
+    /// Answer the next request by writing these bytes to the file it is given.
+    pub fn with_file_bytes(self, bytes: &[u8]) -> Self {
+        self.answers.borrow_mut().push_back(Ok(bytes.to_vec()));
+        self
+    }
+
     /// Every address asked for, in order.
     pub fn asked(&self) -> Vec<String> {
         self.asked.borrow().clone()
@@ -35,6 +41,13 @@ impl ScriptedFetch {
 }
 
 impl Fetch for ScriptedFetch {
+    fn get_to(&mut self, url: &str, path: &std::path::Path) -> Result<u64, String> {
+        let bytes = self.get(url)?;
+        std::fs::write(path, &bytes)
+            .map_err(|why| format!("could not write {}: {why}", path.display()))?;
+        Ok(bytes.len() as u64)
+    }
+
     fn get(&mut self, url: &str) -> Result<Vec<u8>, String> {
         self.asked.borrow_mut().push(url.to_string());
         match self.answers.borrow_mut().pop_front() {

@@ -166,6 +166,7 @@ dependencies = [
  "droiddock-core",
  "droiddock-store",
  "droiddock-stream",
+ "sha2",
  "zip",
 ]
 

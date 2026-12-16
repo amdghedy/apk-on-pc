@@ -38,6 +38,10 @@ impl Fetch for WinHttp {
     fn get(&mut self, url: &str) -> Result<Vec<u8>, String> {
         get(url)
     }
+
+    fn get_to(&mut self, url: &str, path: &std::path::Path) -> Result<u64, String> {
+        get_to(url, path)
+    }
 }
 
 #[cfg(windows)]
@@ -114,6 +118,38 @@ mod imp {
     }
 
     pub fn get(url: &str) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        transfer(url, &mut |chunk| {
+            out.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        if out.is_empty() {
+            return Err(String::from("the download was empty"));
+        }
+        Ok(out)
+    }
+
+    /// The same request, handed over in pieces so a two gigabyte file never sits in memory.
+    pub fn get_to(url: &str, path: &std::path::Path) -> Result<u64, String> {
+        let mut file = std::fs::File::create(path)
+            .map_err(|why| format!("could not start writing {}: {why}", path.display()))?;
+        let mut written: u64 = 0;
+        transfer(url, &mut |chunk| {
+            use std::io::Write;
+            file.write_all(chunk)
+                .map_err(|why| format!("could not write to {}: {why}", path.display()))?;
+            written += chunk.len() as u64;
+            Ok(())
+        })?;
+        use std::io::Write;
+        file.flush().map_err(|why| format!("could not finish writing {}: {why}", path.display()))?;
+        if written == 0 {
+            return Err(String::from("the download was empty"));
+        }
+        Ok(written)
+    }
+
+    fn transfer(url: &str, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
         let (host, path, port) = split(url)?;
         let agent = wide(AGENT);
         let host_w = wide(&host);
@@ -191,7 +227,6 @@ mod imp {
             });
         }
 
-        let mut out = Vec::new();
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
             let mut read: u32 = 0;
@@ -209,20 +244,22 @@ mod imp {
             if read == 0 {
                 break;
             }
-            out.extend_from_slice(&buffer[..read as usize]);
+            sink(&buffer[..read as usize])?;
         }
-        if out.is_empty() {
-            return Err(format!("{host} sent an empty file for {url}"));
-        }
-        Ok(out)
+        Ok(())
     }
 }
 
 #[cfg(windows)]
-pub use imp::get;
+pub use imp::{get, get_to};
 
 #[cfg(not(windows))]
 pub fn get(_url: &str) -> Result<Vec<u8>, String> {
+    Err("this build was not made for Windows, so it cannot download anything".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn get_to(_url: &str, _path: &std::path::Path) -> Result<u64, String> {
     Err("this build was not made for Windows, so it cannot download anything".to_string())
 }
 
