@@ -226,8 +226,16 @@ impl Dock {
         } else {
             "Engine: not installed"
         });
-        crate::theme::set_text(self.footer_image, if self.root.join("images").exists() {
-            "Image: folder found"
+        // The same check the boot path makes, so the footer cannot say the image is missing while
+        // an image the engine would use is sitting in the images folder.
+        let image = report
+            .items
+            .iter()
+            .find(|item| item.id == "iso")
+            .map(|item| item.state == droiddock_core::ItemState::Ok)
+            .unwrap_or(false);
+        crate::theme::set_text(self.footer_image, if image {
+            "Image: found"
         } else {
             "Image: not found"
         });

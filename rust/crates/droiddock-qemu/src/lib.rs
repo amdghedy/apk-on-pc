@@ -148,7 +148,14 @@ impl QemuEngine {
                 return Some(candidate);
             }
         }
-        for folder in [self.root.clone(), self.paths.home().to_path_buf()] {
+        // The folder the window points at first, then the product folder and the engine folder,
+        // so an image put in any of the three is found rather than only the two the first
+        // version happened to look in.
+        for folder in [
+            self.paths.images().to_path_buf(),
+            self.root.clone(),
+            self.paths.home().to_path_buf(),
+        ] {
             for entry in self.system.list_dir(&folder) {
                 let is_iso = entry
                     .extension()
@@ -326,8 +333,8 @@ impl QemuEngine {
                 "iso",
                 "Android image",
                 ItemState::Missing,
-                "no .iso file next to the app",
-                "Put the Bliss OS .iso in this folder, or write its full path after iso= in engine\\config.txt.",
+                "no .iso file in the images folder or beside the app",
+                "Put the Bliss OS .iso in the images folder next to the app, or write its full path after iso= in engine\\config.txt.",
             )),
         }
 

@@ -287,3 +287,21 @@ fn a_bad_port_stops_the_boot_before_anything_is_spawned() {
     assert!(error.contains("Port"), "{error}");
     assert_eq!(machine.spawn_count(), 0);
 }
+
+#[test]
+fn an_image_in_the_images_folder_is_found() {
+    // The footer points at an images folder, so an image put there has to be the one that boots.
+    let machine = Rc::new(
+        FakeSystem::new()
+            .with_empty_file("/dd/qemu/qemu-system-x86_64.exe")
+            .with_empty_file("/dd/qemu/share/bios-256k.bin")
+            .with_empty_file("/dd/images/bliss.iso"),
+    );
+    let engine = engine_with(&machine);
+    let report = engine.probe();
+    let image = report.items.iter().find(|item| item.id == "iso").expect("an image item");
+    assert_eq!(image.state, ItemState::Ok, "{}", image.detail);
+    assert!(image.detail.contains("bliss.iso"), "{}", image.detail);
+    let booted = engine.boot().expect("it should boot with the image from the images folder");
+    assert!(booted.detail.as_str().contains("Android is starting"), "{}", booted.detail.as_str());
+}
