@@ -67,6 +67,9 @@ pub struct Dock {
     pub txt_apps_note: nwg::Label,
     pub apps_list: nwg::ListView,
     pub btn_add_apk: nwg::Button,
+    pub btn_open_app: nwg::Button,
+    /// The APK behind each row, in row order.
+    pub app_paths: std::cell::RefCell<Vec<PathBuf>>,
 
     pub heading_store: nwg::Label,
     pub txt_store_note: nwg::Label,
@@ -189,9 +192,10 @@ impl Dock {
             .ex_flags(nwg::ListViewExFlags::FULL_ROW_SELECT)
             .build(&mut apps_list)
             .expect("apps list");
-        apps_list.insert_column(column(320, "App"));
-        apps_list.insert_column(column(120, "Size"));
-        apps_list.insert_column(column(320, "File"));
+        apps_list.insert_column(column(240, "App"));
+        apps_list.insert_column(column(90, "Version"));
+        apps_list.insert_column(column(250, "Package"));
+        apps_list.insert_column(column(220, "File"));
         paint_table(&apps_list);
 
         let mut btn_add_apk = nwg::Button::default();
@@ -203,6 +207,16 @@ impl Dock {
             .font(Some(&fonts[0]))
             .build(&mut btn_add_apk)
             .expect("add apk");
+
+        let mut btn_open_app = nwg::Button::default();
+        nwg::Button::builder()
+            .text("Open in Android")
+            .parent(&window)
+            .position((layout::ADD_APK.x - 130, layout::ADD_APK.y))
+            .size((120, layout::ADD_APK.h))
+            .font(Some(&fonts[0]))
+            .build(&mut btn_open_app)
+            .expect("open app");
 
         // ---- Store ------------------------------------------------------
         let heading_store = label("Store", CONTENT_X, 22, 300, 32, 2);
@@ -401,6 +415,8 @@ impl Dock {
             txt_apps_note,
             apps_list,
             btn_add_apk,
+            btn_open_app,
+            app_paths: std::cell::RefCell::new(Vec::new()),
             heading_store,
             txt_store_note,
             txt_store_search,

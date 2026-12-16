@@ -139,6 +139,10 @@ pub trait Engine {
     /// Stop the guest.
     fn stop(&self) -> Result<(), EngineError>;
 
+    /// Put the engine itself in place if it is missing or damaged. A backend that needs nothing
+    /// downloaded says so and succeeds.
+    fn install(&self) -> Result<InstallReport, EngineError>;
+
     /// Install an APK that is already on disk.
     fn install_apk(&self, apk: &Path) -> Result<InstallReport, EngineError>;
 

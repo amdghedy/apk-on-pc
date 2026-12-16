@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub trait System {
     fn exists(&self, path: &Path) -> bool;
     fn read_text(&self, path: &Path) -> Option<String>;
+    fn read_bytes(&self, path: &Path) -> Option<Vec<u8>>;
+    fn write_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), String>;
     fn write_text(&self, path: &Path, text: &str) -> Result<(), String>;
     fn remove(&self, path: &Path);
     fn list_dir(&self, path: &Path) -> Vec<PathBuf>;
@@ -43,6 +45,17 @@ impl System for RealSystem {
 
     fn read_text(&self, path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
+    }
+
+    fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+
+    fn write_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn write_text(&self, path: &Path, text: &str) -> Result<(), String> {

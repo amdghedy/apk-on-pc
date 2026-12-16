@@ -15,6 +15,8 @@ pub struct Spawned {
 #[derive(Default)]
 pub struct FakeSystem {
     pub files: RefCell<HashMap<PathBuf, String>>,
+    /// Files whose content is not text, such as an archive or an image.
+    pub bytes: RefCell<HashMap<PathBuf, Vec<u8>>>,
     pub dirs: RefCell<HashMap<PathBuf, Vec<PathBuf>>>,
     pub alive: RefCell<HashSet<u32>>,
     pub spawns: RefCell<Vec<Spawned>>,
@@ -45,6 +47,12 @@ impl FakeSystem {
     /// An empty file, for binaries and images where only its existence matters.
     pub fn with_empty_file(self, path: &str) -> Self {
         self.with_file(path, "")
+    }
+
+    /// A binary file, for archives and images.
+    pub fn with_bytes(self, path: &str, data: Vec<u8>) -> Self {
+        self.bytes.borrow_mut().insert(PathBuf::from(path), data);
+        self.with_entry(path)
     }
 
     /// A name that shows up when its folder is listed.
@@ -107,12 +115,25 @@ impl FakeSystem {
 impl System for FakeSystem {
     fn exists(&self, path: &Path) -> bool {
         self.files.borrow().contains_key(path)
+            || self.bytes.borrow().contains_key(path)
             || self.dirs.borrow().contains_key(path)
             || self.dirs.borrow().values().any(|names| names.iter().any(|name| name == path))
     }
 
     fn read_text(&self, path: &Path) -> Option<String> {
         self.files.borrow().get(path).cloned()
+    }
+
+    fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        if let Some(data) = self.bytes.borrow().get(path) {
+            return Some(data.clone());
+        }
+        self.files.borrow().get(path).map(|text| text.clone().into_bytes())
+    }
+
+    fn write_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        self.bytes.borrow_mut().insert(path.to_path_buf(), bytes.to_vec());
+        Ok(())
     }
 
     fn write_text(&self, path: &Path, text: &str) -> Result<(), String> {
@@ -122,6 +143,7 @@ impl System for FakeSystem {
 
     fn remove(&self, path: &Path) {
         self.files.borrow_mut().remove(path);
+        self.bytes.borrow_mut().remove(path);
     }
 
     fn list_dir(&self, path: &Path) -> Vec<PathBuf> {
@@ -192,6 +214,12 @@ impl System for std::rc::Rc<FakeSystem> {
     }
     fn read_text(&self, path: &Path) -> Option<String> {
         (**self).read_text(path)
+    }
+    fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        (**self).read_bytes(path)
+    }
+    fn write_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
+        (**self).write_bytes(path, bytes)
     }
     fn write_text(&self, path: &Path, text: &str) -> Result<(), String> {
         (**self).write_text(path, text)

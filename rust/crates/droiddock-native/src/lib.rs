@@ -74,6 +74,11 @@ impl Engine for NativeEngine {
         Err(Self::not_yet("Opening an app"))
     }
 
+    fn install(&self) -> Result<InstallReport, EngineError> {
+        // Nothing to download: this backend is code, not a folder of someone else's binaries.
+        Ok(InstallReport { detail: Message::new("The native engine needs nothing downloaded.") })
+    }
+
     fn paths(&self) -> &EnginePaths {
         &self.paths
     }

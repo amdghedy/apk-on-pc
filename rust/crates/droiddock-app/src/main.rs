@@ -142,10 +142,9 @@ impl Dock {
         } else if handle == self.btn_start.handle {
             self.toggle_guest();
         } else if handle == self.btn_add_apk.handle {
-            self.txt_apps_note.set_text(
-                "Put APK files in the apks folder next to the exe. They appear in this list the next time you open the window.",
-            );
-            self.refresh_apps();
+            self.add_apk();
+        } else if handle == self.btn_open_app.handle {
+            self.open_selected_app();
         } else if handle == self.btn_save_settings.handle {
             self.save_settings();
         } else if handle == self.btn_store_search.handle || handle == self.btn_store_import.handle {
@@ -156,8 +155,16 @@ impl Dock {
             self.txt_store_status
                 .set_text("Nothing is selected, and installing from the catalogue is not ported yet.");
         } else if handle == self.btn_check_engine.handle {
-            let report = self.engine.probe();
-            self.update_status.set_text(&summary(&report));
+            match self.engine.install() {
+                Ok(report) => {
+                    self.update_status.set_text(report.detail.as_str());
+                    self.message(report.detail.as_str());
+                }
+                Err(error) => {
+                    self.update_status.set_text(&error.sentence());
+                    self.message(&error.sentence());
+                }
+            }
             self.refresh_engine();
         } else if handle == self.btn_repo.handle {
             open_in_browser("https://github.com/amdghedy/apk-on-pc");
@@ -234,29 +241,120 @@ impl Dock {
             .set_text(&format!("Backend: {kind}    {text}"));
     }
 
+    /// Open the selected app inside the running guest, by its real package and launcher screen.
+    fn open_selected_app(&self) {
+        let Some(row) = self.apps_list.selected_item() else {
+            self.message("Choose an app in the list first.");
+            return;
+        };
+        let path = self.app_paths.borrow().get(row).cloned();
+        let Some(path) = path else {
+            self.message("That row does not point at a file any more. Press + Add APK again.");
+            return;
+        };
+        let info = match droiddock_core::apk::read_apk(&path) {
+            Ok(info) => info,
+            Err(error) => {
+                self.message(&format!(
+                    "I could not read the manifest in {}: {error}",
+                    path.display()
+                ));
+                return;
+            }
+        };
+        if !info.can_open() {
+            self.message(&format!(
+                "{} has no launcher screen, so there is nothing to open. It may be a library or a service.",
+                info.package
+            ));
+            return;
+        }
+        match self.engine.open_app(&info.package, &info.launch_activity) {
+            Ok(()) => self.message(&format!("Asked Android to open {}.", info.package)),
+            Err(error) => self.message(&error.sentence()),
+        }
+    }
+
+    /// Pick an APK, keep it in the apks folder, and install it if Android is up.
+    fn add_apk(&self) {
+        let mut dialog = nwg::FileDialog::default();
+        let built = nwg::FileDialog::builder()
+            .title("Choose an APK")
+            .action(nwg::FileDialogAction::Open)
+            .filters("APK files (*.apk);*.apk")
+            .build(&mut dialog);
+        if built.is_err() {
+            self.message("The file picker would not open.");
+            return;
+        }
+        if !dialog.run(Some(self.window.handle)) {
+            return;
+        }
+        let Ok(chosen) = dialog.get_selected_item() else {
+            self.message("Nothing was chosen.");
+            return;
+        };
+
+        let source = PathBuf::from(chosen);
+        let Some(name) = source.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            self.message("That file has no name I can use.");
+            return;
+        };
+        let folder = self.root.join("apks");
+        let _ = std::fs::create_dir_all(&folder);
+        let target = folder.join(&name);
+        if let Err(error) = std::fs::copy(&source, &target) {
+            self.message(&format!("Could not copy {name} into the apks folder: {error}"));
+            return;
+        }
+        self.refresh_apps();
+
+        if self.engine.status().is_running() {
+            match self.engine.install_apk(&target) {
+                Ok(report) => self.message(report.detail.as_str()),
+                Err(error) => self.message(&error.sentence()),
+            }
+        } else {
+            self.message(&format!(
+                "{name} is in the apks folder. Start Android, then press Install to put it in."
+            ));
+        }
+    }
+
     pub fn refresh_apps(&self) {
         let files = apk_files(&self.root);
         self.apps_list.clear();
+        self.app_paths.borrow_mut().clear();
         for path in &files {
-            let name = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("unknown")
-                .to_string();
-            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             let file = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("")
                 .to_string();
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("unknown")
+                .to_string();
+            // The real package and version come out of the APK itself, not out of its name.
+            let (label, version, package) = match droiddock_core::apk::read_apk(path) {
+                Ok(info) => (
+                    if info.label.is_empty() { stem } else { info.label },
+                    info.version_name,
+                    info.package,
+                ),
+                Err(_) => (stem, String::new(), "not readable".to_string()),
+            };
             self.apps_list.insert_items_row(
                 None,
                 &[
-                    ui::cell(0, &name),
-                    ui::cell(1, &format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))),
-                    ui::cell(2, &file),
+                    ui::cell(0, &label),
+                    ui::cell(1, &version),
+                    ui::cell(2, &package),
+                    ui::cell(3, &file),
                 ],
             );
+            self.app_paths.borrow_mut().push(path.clone());
         }
         self.txt_app_count.set_text(&format!(
             "{} installed",
@@ -339,6 +437,7 @@ impl Dock {
         self.txt_apps_note.set_visible(apps);
         self.apps_list.set_visible(apps);
         self.btn_add_apk.set_visible(apps);
+        self.btn_open_app.set_visible(apps);
 
         show!(
             store,

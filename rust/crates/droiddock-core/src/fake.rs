@@ -89,6 +89,10 @@ impl Engine for FakeEngine {
         Ok(())
     }
 
+    fn install(&self) -> Result<InstallReport, EngineError> {
+        Ok(InstallReport { detail: Message::new("The test engine is already in place.") })
+    }
+
     fn paths(&self) -> &EnginePaths {
         &self.paths
     }

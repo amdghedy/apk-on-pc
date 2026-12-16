@@ -528,6 +528,77 @@ impl Engine for QemuEngine {
         Ok(())
     }
 
+    fn install(&self) -> Result<InstallReport, EngineError> {
+        if self.system.exists(&self.emulator()) && self.system.exists(&self.firmware()) {
+            return Ok(InstallReport {
+                detail: Message::new("The engine is already in place. Nothing was downloaded."),
+            });
+        }
+
+        let parts_dir = self.root.join("engine-parts");
+        let parts: Vec<PathBuf> = self
+            .system
+            .list_dir(&parts_dir)
+            .into_iter()
+            .filter(|path| {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.starts_with("droiddock-engine-") && name.ends_with(".zip")
+            })
+            .collect();
+
+        if parts.is_empty() {
+            return Err(EngineError::refused(format!(
+                "There are no engine parts in {}. The PowerShell build can download the engine, or copy a portable QEMU folder in and rename it to qemu.",
+                parts_dir.display()
+            )));
+        }
+
+        let mut written = 0usize;
+        for part in &parts {
+            let bytes = self.system.read_bytes(part).ok_or_else(|| {
+                EngineError::refused(format!("{} could not be read.", part.display()))
+            })?;
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|why| {
+                EngineError::refused(format!("{} is not a readable archive: {why}", part.display()))
+            })?;
+
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).map_err(|why| {
+                    EngineError::refused(format!("{} is damaged: {why}", part.display()))
+                })?;
+                let name = entry.name().to_string();
+                if name.ends_with('/') {
+                    continue;
+                }
+                // Never write outside the product folder, whatever the archive claims.
+                if name.starts_with('/') || name.split('/').any(|part| part == "..") {
+                    continue;
+                }
+                let mut buffer = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut buffer).map_err(|why| {
+                    EngineError::refused(format!("{name} could not be read out of {}: {why}", part.display()))
+                })?;
+                let target = self.root.join(&name);
+                self.system.write_bytes(&target, &buffer).map_err(|why| {
+                    EngineError::refused(format!("Could not write {}: {why}", target.display()))
+                })?;
+                written += 1;
+            }
+        }
+
+        if !self.system.exists(&self.emulator()) {
+            return Err(EngineError::refused(
+                "The parts were unpacked, but the emulator itself is still missing. The parts in engine-parts are incomplete.",
+            ));
+        }
+
+        Ok(InstallReport {
+            detail: Message::new(&format!(
+                "The engine is in place: {written} files unpacked into qemu\\. Starting Android for the first time still takes several minutes."
+            )),
+        })
+    }
+
     fn paths(&self) -> &EnginePaths {
         &self.paths
     }
