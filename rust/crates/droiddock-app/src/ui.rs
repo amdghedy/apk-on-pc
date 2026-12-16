@@ -324,7 +324,7 @@ impl Dock {
             line(updates_page, "Updates", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
         let txt_updates_note = line(
             updates_page,
-            "The engine is the emulator folder. This page says what is installed and what the repository offers.",
+            "The engine is the emulator folder, and adb is how apps get in and out of it. This page says what is installed and what the repository offers.",
             CONTENT_X,
             74,
             CONTENT_W,
@@ -337,7 +337,7 @@ impl Dock {
             line(updates_page, "Offered: reading...", CONTENT_X, 146, 620, 18, crate::theme::Style::Quiet);
         let btn_check_engine = button(
             updates_page,
-            "Get or repair the engine",
+            "Get or repair the engine and adb",
             (CONTENT_X, 186, 220, 34),
             crate::theme::Role::Quiet,
         );

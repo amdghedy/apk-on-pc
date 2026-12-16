@@ -24,8 +24,8 @@ There are two programs in this repository, and they share the same engine folder
   and 78 checks that pass offline in a fresh clone. If anything below disappoints, this is the
   one to fall back to.
 - **`rust\` - the Rust build.** One small `.exe`, no PowerShell in the path, and no runtime to
-  install. It starts Android itself, unpacks the engine from `engine-parts\`, reads APKs, has the
-  Store, and can show one app in a window of its own. Build instructions are in
+  install. It starts Android itself, unpacks the engine from `engine-parts\`, fetches adb from
+  Google's own archive, reads APKs, has the Store, and can show one app in a window of its own. Build instructions are in
   [docs/RUST-BUILD.md](docs/RUST-BUILD.md); the design is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## What it does
@@ -72,6 +72,31 @@ out of trouble.
 The store cannot install anything until Android is running and reachable, and it says so in one
 line rather than failing quietly.
 
+## The Updates tab, and where adb comes from
+
+The app needs one thing from outside that is not in this repository: `adb`, Google's tool for
+talking to an Android device. Without it Android can start but no app can be put into it, so the
+app fetches it rather than sending you to a web page.
+
+**Get or repair the engine and adb** does two things in one press, on a thread of its own so the
+window stays usable while they download:
+
+1. Unpacks the engine from `engine-parts\` into `qemu\`, as before.
+2. Reads Google's own SDK repository listing at
+   `https://dl.google.com/android/repository/repository2-3.xml`, takes the Windows platform-tools
+   archive it names for the stable channel, downloads exactly that file, and refuses it unless the
+   bytes match the SHA-1 checksum that listing publishes for them. Only then is anything unpacked,
+   into `platform-tools\`, and only if `adb.exe` came out of it. A download that fails the
+   checksum writes nothing at all.
+
+Each half reports in its own sentence, so a failed download cannot hide an engine that is in
+place. If adb is already there, nothing is downloaded.
+
+The repository listing is what makes this checkable: the `platform-tools-latest-windows.zip`
+address that people are usually told to use carries no published checksum of its own. At the time
+of writing it served exactly the bytes of `platform-tools_r37.0.3-win.zip`, the stable revision,
+whose SHA-1 the listing publishes.
+
 ## When something goes wrong
 
 - A crash writes `RunAPKPC-error.log` beside the exe and shows the same words in a message box, so
@@ -109,6 +134,11 @@ Stated here rather than discovered later:
   back, reported the migration completed and came up paused. The app's own Stop and Start driving
   that is covered by tests against a scripted machine, not by a run. Whether a resumed guest comes
   back to a usable Android is a question only a real machine can answer.
+- **The adb download has never run inside the app on Windows.** What has been run is the rest of
+  it: the real `platform-tools_r37.0.3-win.zip` was downloaded here, its SHA-1 matched the value
+  Google's listing publishes for it, and the app's own unpacking code turned it into
+  `platform-tools\adb.exe`. The HTTPS request itself is the same Windows code the Store already
+  uses for F-Droid, and that has not run on Windows either.
 - **The per-app window has never been opened.** The pipeline from `adb forward` to a decoded
   picture is built and tested against a scripted link and a fake decoder, and the Media
   Foundation decoder compiles for Windows, but no frame has ever been decoded on a real machine.

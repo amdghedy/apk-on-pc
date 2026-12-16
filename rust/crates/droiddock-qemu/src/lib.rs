@@ -8,10 +8,12 @@
 //! same QEMU arguments, the same four-second check for a guest that died at once, the same adb
 //! calls. What changes is that it is Rust now, with no PowerShell in the path.
 
+pub mod fake_fetch;
 pub mod fake_system;
 pub mod link;
 pub mod qmp;
 pub mod system;
+pub mod tools;
 
 use droiddock_core::engine::{
     BootReport, Capabilities, Engine, EngineError, EngineKind, EngineReport, GuestState,
@@ -543,7 +545,7 @@ impl QemuEngine {
                 "adb",
                 ItemState::Warn,
                 "not found, so apps cannot be installed or opened yet",
-                "Download platform-tools-latest-windows.zip from https://dl.google.com/android/repository/platform-tools-latest-windows.zip, unzip it, and put the folder here renamed to platform-tools.",
+                "Press Get or repair the engine and adb on the Updates page: it fetches Google's platform-tools into the platform-tools folder and checks it against the checksum Google publishes. Or unzip platform-tools-latest-windows.zip from https://dl.google.com/android/repository/platform-tools-latest-windows.zip into this folder yourself.",
             )),
         }
 
@@ -731,6 +733,133 @@ impl QemuEngine {
             }
         }
         false
+    }
+
+
+    /// Put in place everything the app needs from outside: the engine from its parts, then adb
+    /// from Google. Each half is reported in its own words, and one half failing does not hide the
+    /// other: a person who pressed the button needs to know what is now there as well as what is
+    /// not.
+    pub fn install_all(
+        &self,
+        fetch: &mut dyn droiddock_store::Fetch,
+    ) -> Result<InstallReport, EngineError> {
+        let mut said: Vec<String> = Vec::new();
+
+        if self.system.exists(&self.emulator()) && self.system.exists(&self.firmware()) {
+            said.push(String::from("The engine is already in place."));
+        } else {
+            said.push(self.install_engine()?);
+        }
+
+        match self.install_adb(fetch) {
+            Ok(sentence) => said.push(sentence),
+            Err(error) => said.push(error.sentence()),
+        }
+
+        Ok(InstallReport { detail: Message::new(&said.join(" ")) })
+    }
+
+/// Unpack the engine parts into the qemu folder.
+    fn install_engine(&self) -> Result<String, EngineError> {
+        let parts_dir = self.root.join("engine-parts");
+        let parts: Vec<PathBuf> = self
+            .system
+            .list_dir(&parts_dir)
+            .into_iter()
+            .filter(|path| {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                name.starts_with("droiddock-engine-") && name.ends_with(".zip")
+            })
+            .collect();
+
+        if parts.is_empty() {
+            return Err(EngineError::refused(format!(
+                "There are no engine parts in {}. The PowerShell build can download the engine, or copy a portable QEMU folder in and rename it to qemu.",
+                parts_dir.display()
+            )));
+        }
+
+        let mut written = 0usize;
+        for part in &parts {
+            let bytes = self.system.read_bytes(part).ok_or_else(|| {
+                EngineError::refused(format!("{} could not be read.", part.display()))
+            })?;
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|why| {
+                EngineError::refused(format!("{} is not a readable archive: {why}", part.display()))
+            })?;
+
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).map_err(|why| {
+                    EngineError::refused(format!("{} is damaged: {why}", part.display()))
+                })?;
+                let name = entry.name().to_string();
+                if name.ends_with('/') {
+                    continue;
+                }
+                // Never write outside the product folder, whatever the archive claims.
+                if name.starts_with('/') || name.split('/').any(|part| part == "..") {
+                    continue;
+                }
+                let mut buffer = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut buffer).map_err(|why| {
+                    EngineError::refused(format!("{name} could not be read out of {}: {why}", part.display()))
+                })?;
+                let target = self.root.join(&name);
+                self.system.write_bytes(&target, &buffer).map_err(|why| {
+                    EngineError::refused(format!("Could not write {}: {why}", target.display()))
+                })?;
+                written += 1;
+            }
+        }
+
+        if !self.system.exists(&self.emulator()) {
+            return Err(EngineError::refused(
+                "The parts were unpacked, but the emulator itself is still missing. The parts in engine-parts are incomplete.",
+            ));
+        }
+
+        Ok(format!(
+            "The engine is in place: {written} files unpacked into qemu\\."
+        ))
+    }
+
+    /// Fetch Google's platform-tools and put adb where the app looks for it.
+    ///
+    /// Two downloads: the listing that says which archive is current and what its SHA-1 is, then
+    /// the archive itself. Nothing is unpacked unless the bytes match the checksum the listing
+    /// published for them.
+    fn install_adb(&self, fetch: &mut dyn droiddock_store::Fetch) -> Result<String, EngineError> {
+        if let Some(adb) = self.adb() {
+            return Ok(format!("adb is already here, at {}.", adb.display()));
+        }
+
+        let listing = fetch.get(tools::REPOSITORY_URL).map_err(|why| {
+            EngineError::refused(format!(
+                "adb was not fetched: Google's repository listing could not be read ({why}), and without it there is nothing a download could be checked against. Nothing was changed."
+            ))
+        })?;
+        let archive = tools::platform_tools_archive(&String::from_utf8_lossy(&listing)).map_err(
+            |why| EngineError::refused(format!("adb was not fetched: {why}. Nothing was changed.")),
+        )?;
+
+        let bytes = fetch.get(&archive.url).map_err(|why| {
+            EngineError::refused(format!(
+                "adb was not fetched: {} could not be downloaded ({why}). Nothing was changed.",
+                archive.url
+            ))
+        })?;
+        tools::verify_platform_tools(&bytes, &archive)
+            .map_err(|why| EngineError::refused(format!("adb was not unpacked: {why}.")))?;
+
+        let target = self.root.join("platform-tools");
+        let adb = tools::unpack_adb(&bytes, &target, self.system.as_ref())
+            .map_err(|why| EngineError::refused(format!("adb was not unpacked: {why}.")))?;
+
+        Ok(format!(
+            "adb is in place at {}. It came over HTTPS from dl.google.com and matched the SHA-1 checksum Google publishes for it.",
+            adb.display()
+        ))
     }
 
 }
@@ -1110,74 +1239,8 @@ impl Engine for QemuEngine {
     }
 
     fn install(&self) -> Result<InstallReport, EngineError> {
-        if self.system.exists(&self.emulator()) && self.system.exists(&self.firmware()) {
-            return Ok(InstallReport {
-                detail: Message::new("The engine is already in place. Nothing was downloaded."),
-            });
-        }
-
-        let parts_dir = self.root.join("engine-parts");
-        let parts: Vec<PathBuf> = self
-            .system
-            .list_dir(&parts_dir)
-            .into_iter()
-            .filter(|path| {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                name.starts_with("droiddock-engine-") && name.ends_with(".zip")
-            })
-            .collect();
-
-        if parts.is_empty() {
-            return Err(EngineError::refused(format!(
-                "There are no engine parts in {}. The PowerShell build can download the engine, or copy a portable QEMU folder in and rename it to qemu.",
-                parts_dir.display()
-            )));
-        }
-
-        let mut written = 0usize;
-        for part in &parts {
-            let bytes = self.system.read_bytes(part).ok_or_else(|| {
-                EngineError::refused(format!("{} could not be read.", part.display()))
-            })?;
-            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|why| {
-                EngineError::refused(format!("{} is not a readable archive: {why}", part.display()))
-            })?;
-
-            for index in 0..archive.len() {
-                let mut entry = archive.by_index(index).map_err(|why| {
-                    EngineError::refused(format!("{} is damaged: {why}", part.display()))
-                })?;
-                let name = entry.name().to_string();
-                if name.ends_with('/') {
-                    continue;
-                }
-                // Never write outside the product folder, whatever the archive claims.
-                if name.starts_with('/') || name.split('/').any(|part| part == "..") {
-                    continue;
-                }
-                let mut buffer = Vec::new();
-                std::io::Read::read_to_end(&mut entry, &mut buffer).map_err(|why| {
-                    EngineError::refused(format!("{name} could not be read out of {}: {why}", part.display()))
-                })?;
-                let target = self.root.join(&name);
-                self.system.write_bytes(&target, &buffer).map_err(|why| {
-                    EngineError::refused(format!("Could not write {}: {why}", target.display()))
-                })?;
-                written += 1;
-            }
-        }
-
-        if !self.system.exists(&self.emulator()) {
-            return Err(EngineError::refused(
-                "The parts were unpacked, but the emulator itself is still missing. The parts in engine-parts are incomplete.",
-            ));
-        }
-
-        Ok(InstallReport {
-            detail: Message::new(&format!(
-                "The engine is in place: {written} files unpacked into qemu\\. Starting Android for the first time still takes several minutes."
-            )),
-        })
+        let mut fetch = droiddock_store::net::WinHttp;
+        self.install_all(&mut fetch)
     }
 
     fn app_stream_plan(&self) -> Result<StreamPlan, EngineError> {

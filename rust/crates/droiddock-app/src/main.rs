@@ -198,17 +198,18 @@ impl Dock {
         } else if handle == self.btn_store_install {
             self.install_from_store();
         } else if handle == self.btn_check_engine {
-            match self.engine.install() {
-                Ok(report) => {
-                    crate::theme::set_text(self.update_status, report.detail.as_str());
-                    self.message(report.detail.as_str());
-                }
-                Err(error) => {
-                    crate::theme::set_text(self.update_status, &error.sentence());
-                    self.fail(&error.sentence());
-                }
+            if self.jobs.is_busy() {
+                crate::theme::set_text(
+                    self.update_status,
+                    "Still working on the last download. Give it a moment.",
+                );
+            } else {
+                crate::theme::set_text(
+                    self.update_status,
+                    "Getting the engine and adb. The window stays usable while they download.",
+                );
+                self.jobs.install(self.engine.paths().clone());
             }
-            self.refresh_engine();
         } else if handle == self.btn_repo {
             open_in_browser("https://github.com/amdghedy/apk-on-pc");
         }
@@ -403,6 +404,17 @@ impl Dock {
                         crate::theme::set_text(self.txt_store_status, &error.sentence());
                     }
                 }
+            }
+            Some(crate::jobs::Done::Installed(Ok(sentence))) => {
+                crate::theme::set_text(self.update_status, &sentence);
+                self.message(&sentence);
+                self.refresh_engine();
+            }
+            Some(crate::jobs::Done::Installed(Err(sentence))) => {
+                log_failure(&self.root, &sentence);
+                crate::theme::set_text(self.update_status, &sentence);
+                self.fail(&sentence);
+                self.refresh_engine();
             }
             Some(crate::jobs::Done::Apk(app, Err(why))) => {
                 let sentence = format!("{} could not be downloaded: {why}. Nothing was installed.", app.name);

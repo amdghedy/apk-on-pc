@@ -5,6 +5,7 @@
 //! done it leaves its result in one slot and taps the window on the shoulder with a notice, and the
 //! window picks it up in its own event loop. Nothing here decides what a result means.
 
+use droiddock_core::EnginePaths;
 use droiddock_store::{App, Fetch};
 use native_windows_gui as nwg;
 use std::sync::{Arc, Mutex};
@@ -13,6 +14,8 @@ use std::sync::{Arc, Mutex};
 pub enum Done {
     Catalogue(Result<Vec<u8>, String>),
     Apk(App, Result<Vec<u8>, String>),
+    /// The engine and adb, in place or not. A sentence either way: what is there, or what is not.
+    Installed(Result<String, String>),
 }
 
 struct Slot {
@@ -76,6 +79,18 @@ impl Jobs {
             let mut fetch = droiddock_store::net::WinHttp;
             let bytes = fetch.get(&url);
             Done::Apk(app, bytes)
+        });
+    }
+
+    /// The engine and adb. Google's platform-tools is several megabytes and the engine is tens, so
+    /// this runs on a thread of its own: a window that stops answering while it works looks broken.
+    pub fn install(&self, paths: EnginePaths) {
+        self.start(move || {
+            let engine = droiddock_backends::chosen(paths);
+            Done::Installed(match engine.install() {
+                Ok(report) => Ok(report.detail.as_str().to_string()),
+                Err(error) => Err(error.sentence()),
+            })
         });
     }
 
