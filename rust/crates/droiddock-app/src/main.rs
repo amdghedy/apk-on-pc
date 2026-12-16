@@ -58,7 +58,37 @@ fn summary(report: &EngineReport) -> String {
     )
 }
 
+/// A window that never opens is the worst failure: the user double-clicks and nothing happens.
+/// Every panic is written next to the exe and shown in a message box, so a crash is a sentence
+/// they can send back instead of silence.
 fn main() {
+    let note = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    {
+        let note = note.clone();
+        let log = product_root().join("droiddock-error.log");
+        std::panic::set_hook(Box::new(move |info| {
+            let text = format!("{info}");
+            if let Ok(mut slot) = note.lock() {
+                *slot = text.clone();
+            }
+            let _ = std::fs::write(&log, format!("DroidDock could not start.\r\n{text}\r\n"));
+        }));
+    }
+
+    if std::panic::catch_unwind(run).is_err() {
+        let text = note
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_else(|_| String::from("unknown failure"));
+        nwg::modal_error_message(
+            nwg::ControlHandle::NoHandle,
+            "DroidDock could not start",
+            &format!("{text}\r\n\r\nA copy of this is in droiddock-error.log next to the exe."),
+        );
+    }
+}
+
+fn run() {
     nwg::init().expect("the Windows common controls would not start");
     nwg::Font::set_global_family("Segoe UI").ok();
 
