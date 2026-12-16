@@ -117,6 +117,8 @@ mod imp {
     const QUERY_STATUS_CODE: u32 = 19;
     const QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
     const QUERY_CONTENT_LENGTH: u32 = 5;
+    /// A header asked for by name rather than by the number Windows gives it.
+    const QUERY_CUSTOM: u32 = 65535;
     const OPTION_REDIRECT_POLICY: u32 = 110;
     const REDIRECT_ALLOW_SAME_SCHEME: u32 = 1;
 
@@ -137,7 +139,8 @@ mod imp {
     pub fn get(url: &str) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
         let status = std::cell::Cell::new(0u32);
-        transfer(url, None, &status, &mut |chunk, _total| {
+        let range_start: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+        transfer(url, None, &status, &range_start, &mut |chunk, _total| {
             out.extend_from_slice(chunk);
             Ok(())
         })?;
@@ -157,7 +160,8 @@ mod imp {
             .map_err(|why| format!("could not start writing {}: {why}", path.display()))?;
         let mut written: u64 = 0;
         let status = std::cell::Cell::new(0u32);
-        transfer(url, None, &status, &mut |chunk, length| {
+        let range_start: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+        transfer(url, None, &status, &range_start, &mut |chunk, length| {
             file.write_all(chunk)
                 .map_err(|why| format!("could not write to {}: {why}", path.display()))?;
             written += chunk.len() as u64;
@@ -198,7 +202,8 @@ mod imp {
         let mut decided = false;
         let mut written: u64 = 0;
         let mut server_total: u64 = 0;
-        transfer(url, Some(&header), &status, &mut |chunk, length| {
+        let range_start: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+        transfer(url, Some(&header), &status, &range_start, &mut |chunk, length| {
             server_total = length;
             if !decided {
                 decided = true;
@@ -208,6 +213,15 @@ mod imp {
                     began_at = 0;
                     file.set_len(0)
                         .map_err(|why| format!("could not empty {}: {why}", path.display()))?;
+                } else if let Some(start) = range_start.get() {
+                    // A mirror that says 206 and then sends from a different place would put the
+                    // wrong bytes in the middle of a two gigabyte file, and only the checksum
+                    // would notice, an hour later. Nothing is written when it disagrees.
+                    if start != from {
+                        return Err(format!(
+                            "the server answered from byte {start} when byte {from} was asked for, so nothing was written"
+                        ));
+                    }
                 }
             }
             file.write_all(chunk)
@@ -237,6 +251,7 @@ mod imp {
         url: &str,
         headers: Option<&str>,
         status_out: &std::cell::Cell<u32>,
+        range_start_out: &std::cell::Cell<Option<u64>>,
         sink: &mut dyn FnMut(&[u8], u64) -> Result<(), String>,
     ) -> Result<(), String> {
         let (host, path, port) = split(url)?;
@@ -326,6 +341,12 @@ mod imp {
         // Told to the caller before the body is read, so it knows whether the bytes are the whole
         // file or the rest of one.
         status_out.set(status);
+        // Where a 206 says it began. A server is free to answer a range request with a different
+        // start, and appending those bytes to the end of a part file is one way a file ends up
+        // with the wrong fourteen megabytes inside it.
+        if status == 206 {
+            range_start_out.set(content_range_start(request.0));
+        }
 
         // How big the file is, if the server says. 0 means it did not, and the caller shows a
         // count without a total rather than a made-up one.
@@ -367,6 +388,34 @@ mod imp {
             sink(&buffer[..read as usize], total)?;
         }
         Ok(())
+    }
+
+    /// The first byte a Content-Range header names, as in `bytes 1000-1999/2000`.
+    ///
+    /// `None` when the server did not send one, or sent something this program does not read.
+    fn content_range_start(request: Handle) -> Option<u64> {
+        let name = wide("Content-Range");
+        let mut buffer = [0u16; 128];
+        let mut len = (buffer.len() * 2) as u32;
+        let asked = unsafe {
+            WinHttpQueryHeaders(
+                request,
+                QUERY_CUSTOM,
+                name.as_ptr(),
+                buffer.as_mut_ptr() as *mut c_void,
+                &mut len,
+                std::ptr::null_mut(),
+            )
+        };
+        if asked == 0 {
+            return None;
+        }
+        let chars = (len as usize / 2).min(buffer.len());
+        let text: String = String::from_utf16_lossy(&buffer[..chars]);
+        let text = text.trim_end_matches('\0').trim();
+        let rest = text.strip_prefix("bytes")?.trim_start();
+        let start = rest.split('-').next()?.trim();
+        start.parse::<u64>().ok()
     }
 }
 

@@ -270,7 +270,111 @@ mod tests {
     }
 
     #[test]
-    fn a_part_file_as_big_as_the_whole_image_is_thrown_away_rather_than_trusted() {
+    fn a_part_file_of_the_whole_image_is_kept_without_fetching_a_byte() {
+        // The download that landed and was then told it was not the whole file. Nothing is asked
+        // of the network: the file is trimmed to the pinned size, hashed, and kept.
+        let folder = folder("whole");
+        let bytes: Vec<u8> = (0..4096).map(|n| (n % 251) as u8).collect();
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("image.iso.part"), &bytes).unwrap();
+
+        let mut fetch = ScriptedFetch::new();
+        let sentence = fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {})
+            .expect("a complete part file should be kept");
+
+        assert!(sentence.contains("SHA-256 matches"), "{sentence}");
+        assert!(fetch.asked().is_empty(), "nothing should be downloaded: {:?}", fetch.asked());
+        assert!(fetch.resumed().is_empty(), "nothing should be carried on: {:?}", fetch.resumed());
+        assert_eq!(std::fs::read(folder.join("image.iso")).unwrap(), bytes);
+        assert!(!folder.join("image.iso.part").exists(), "the part name is gone once it is kept");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_part_file_a_few_megabytes_past_the_end_is_trimmed_and_kept() {
+        // A retry appended to a file that was already whole. The first bytes are the image, so
+        // trimming to the pinned size and hashing it must keep it rather than start again.
+        let folder = folder("pastend");
+        let bytes: Vec<u8> = (0..4096).map(|n| (n % 97) as u8).collect();
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut over = bytes.clone();
+        over.extend_from_slice(&vec![9u8; 512]);
+        std::fs::write(folder.join("image.iso.part"), &over).unwrap();
+
+        let mut fetch = ScriptedFetch::new();
+        fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {})
+            .expect("the first bytes are the image, so it should be kept");
+
+        assert!(fetch.asked().is_empty(), "nothing should be downloaded: {:?}", fetch.asked());
+        assert_eq!(std::fs::read(folder.join("image.iso")).unwrap(), bytes, "trimmed to the pinned size");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_resume_that_runs_past_the_end_is_trimmed_and_the_whole_file_kept() {
+        // The case the log showed: a part file short of the end, a retry that appended too much,
+        // and a complete image on disk that the old check threw away. It is trimmed and kept in
+        // the same press, without another download.
+        struct Overshoots {
+            whole: Vec<u8>,
+        }
+        impl Fetch for Overshoots {
+            fn get(&mut self, _url: &str) -> Result<Vec<u8>, String> {
+                Err(String::from("unused"))
+            }
+            fn get_to(
+                &mut self,
+                _url: &str,
+                path: &Path,
+                _progress: &mut dyn FnMut(u64, u64),
+            ) -> Result<u64, String> {
+                use std::io::Write;
+                let half = self.whole.len() / 2;
+                let mut file = std::fs::File::create(path).unwrap();
+                file.write_all(&self.whole[..half]).unwrap();
+                Ok(half as u64)
+            }
+            fn resume_to(
+                &mut self,
+                _url: &str,
+                path: &Path,
+                from: u64,
+                _progress: &mut dyn FnMut(u64, u64),
+            ) -> Result<droiddock_store::Continued, String> {
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+                file.write_all(&self.whole[from as usize..]).unwrap();
+                // Fourteen megabytes past the end, the way a retry that asked from the wrong
+                // place did on his machine.
+                let junk = vec![9u8; 1400];
+                file.write_all(&junk).unwrap();
+                let written = (self.whole.len() - from as usize + junk.len()) as u64;
+                Ok(droiddock_store::Continued {
+                    started_at: from,
+                    written,
+                    total: Some(self.whole.len() as u64),
+                })
+            }
+        }
+
+        let folder = folder("overshoot");
+        let bytes: Vec<u8> = (0..8192).map(|n| (n % 113) as u8).collect();
+        let wanted = wanted_for(&bytes);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("image.iso.part"), &bytes[..4096]).unwrap();
+
+        let mut fetch = Overshoots { whole: bytes.clone() };
+        fetch_image(&mut fetch, &folder, &wanted, &mut |_, _| {})
+            .expect("trimming to the pinned size leaves the whole image");
+
+        assert_eq!(std::fs::read(folder.join("image.iso")).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_part_file_of_the_right_size_with_the_wrong_bytes_starts_again() {
         let folder = folder("toobig");
         let bytes = vec![3u8; 4096];
         let wanted = wanted_for(&bytes);

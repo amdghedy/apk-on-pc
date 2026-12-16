@@ -95,13 +95,28 @@ pub fn fetch_verified(
     // checksum would reject, an hour later.
     let count_path = folder.join(format!("{}.part.count", wanted.name));
 
-    let mut already = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+    let mut already = file_len(&part);
+
+    // The file on disk is at or past the size the pin says. Not a byte is fetched: what is there
+    // may be the whole image already, and a download that landed must never be thrown away because
+    // a retry added a few megabytes to the end of it. Trim to the pinned size, and let the hash
+    // decide. Only a file that fails the hash starts again.
     if wanted.bytes != 0 && already >= wanted.bytes {
-        // Not a head start: something else is in that file.
+        if already > wanted.bytes {
+            trim_to(&part, wanted.bytes)?;
+        }
+        if is_the_wanted_file(&part, wanted) {
+            promote(&part, &target, &count_path)?;
+            return Ok(Fetched { path: target, already_there: false });
+        }
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_file(&count_path);
         already = 0;
     }
+
+    // What the last run's writer said it had put in the file. It is how a file that has been
+    // truncated or replaced since is caught: appending to a hole produces an image that only the
+    // checksum would reject, an hour later.
     if let Some(count) = read_count(&count_path) {
         if already < count {
             let _ = std::fs::remove_file(&part);
@@ -123,7 +138,7 @@ pub fn fetch_verified(
     let attempt = match attempt {
         Ok(attempt) => attempt,
         Err(why) => {
-            let on_disk = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
+            let on_disk = file_len(&part);
             write_count(&count_path, on_disk);
             return Err(format!(
                 "{button} stopped at {} MB; press it again to carry on\nWhy: {why}\nPath: {} ({} on disk)",
@@ -134,21 +149,41 @@ pub fn fetch_verified(
         }
     };
 
+    let mut on_disk = file_len(&part);
+
+    // A resume that ran past the end of the file. Trim to the size the pin says and let the hash
+    // decide: a file that was whole before the retry appended to it comes back whole.
+    if wanted.bytes != 0 && on_disk > wanted.bytes {
+        let over = on_disk - wanted.bytes;
+        trim_to(&part, wanted.bytes)?;
+        on_disk = wanted.bytes;
+        if is_the_wanted_file(&part, wanted) {
+            promote(&part, &target, &count_path)?;
+            return Ok(Fetched { path: target, already_there: false });
+        }
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&count_path);
+        return Err(format!(
+            "the download ran {over} bytes past the end and what was there is not the image, so it was thrown away\nWhy: the file was {on_disk} bytes and the image is {}, and its SHA-256 did not match\nPath: {}",
+            wanted.bytes,
+            part.display()
+        ));
+    }
+
     // A mirror holding a different file, or one that answered with something other than the rest
-    // of this one, is refused before anything is appended to what is already there.
+    // of this one, is named as such. It is only worth saying when the file on disk is not already
+    // the whole of it: a complete file is decided by its hash, not by a header.
     if let (Some(total), true) = (attempt.total, wanted.bytes != 0) {
-        if total != wanted.bytes {
-            let _ = std::fs::remove_file(&part);
-            let _ = std::fs::remove_file(&count_path);
+        if total != wanted.bytes && on_disk != wanted.bytes {
+            write_count(&count_path, file_len(&part));
             return Err(format!(
-                "the server's file is a different size, so it was thrown away\nWhy: it says {total} bytes and the published one is {}\nPath: {}",
+                "the server's file is a different size\nWhy: it says {total} bytes and the image is {}; nothing was deleted, so the bytes on disk are kept\nPath: {}",
                 wanted.bytes,
                 part.display()
             ));
         }
     }
 
-    let on_disk = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
     if wanted.bytes != 0 && on_disk != wanted.bytes {
         // Kept, not deleted. The writer's count and the size on disk are both in the sentence,
         // because when they disagree the sentence says which side lost the file.
@@ -178,8 +213,14 @@ pub fn fetch_verified(
                 ),
             )
         } else {
+            // Short of the end, counted in bytes rather than in rounded megabytes: "1926 MB" in
+            // a sentence hid that the file was a few thousand bytes short of the whole image.
+            let short = wanted.bytes - on_disk;
             (
-                format!("The download wrote {} MB, which is not the whole file.", wrote / MEGABYTE),
+                format!(
+                    "The download has {on_disk} bytes and the image is {}: {short} short.",
+                    wanted.bytes
+                ),
                 format!("Nothing was deleted; press {button} again to carry on from there."),
             )
         };
@@ -201,10 +242,31 @@ pub fn fetch_verified(
         ));
     }
 
-    std::fs::rename(&part, &target)
-        .map_err(|why| format!("the download was checked but could not be kept: {why}"))?;
-    let _ = std::fs::remove_file(&count_path);
+    promote(&part, &target, &count_path)?;
     Ok(Fetched { path: target, already_there: false })
+}
+
+/// How many bytes are in a file, and 0 when it is not there.
+fn file_len(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+/// Cut a file down to `len` bytes, leaving the first `len` of them alone.
+fn trim_to(path: &Path, len: u64) -> Result<(), String> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|why| format!("could not open {} to trim it: {why}", path.display()))?;
+    file.set_len(len)
+        .map_err(|why| format!("could not trim {} to {len} bytes: {why}", path.display()))
+}
+
+/// The checked file takes the name the rest of the app looks for, and the writer's count goes.
+fn promote(part: &Path, target: &Path, count_path: &Path) -> Result<(), String> {
+    std::fs::rename(part, target)
+        .map_err(|why| format!("the download was checked but could not be kept: {why}"))?;
+    let _ = std::fs::remove_file(count_path);
+    Ok(())
 }
 
 /// One megabyte, for the sentences.
