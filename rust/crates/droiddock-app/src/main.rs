@@ -112,21 +112,36 @@ fn run() {
 
     let dock = Rc::new(RefCell::new(Dock::build(engine, root)));
 
+    // A drawn button has no window of its own, so its click comes back through a notice.
+    let mut notice = nwg::Notice::default();
+    nwg::Notice::builder()
+        .parent(&dock.borrow().window)
+        .build(&mut notice)
+        .expect("notice for drawn buttons");
+    theme::set_click_sink(notice.sender());
+
     let window_handle = dock.borrow().window.handle;
     let handler = {
         let dock = dock.clone();
         nwg::full_bind_event_handler(
             &window_handle,
-            move |event, _data, handle| {
+            move |event, _data, _handle| {
                 let dock = dock.borrow();
                 match event {
                     nwg::Event::OnWindowClose => dock.window.close(),
-                    nwg::Event::OnButtonClick => dock.on_click(handle),
+                    nwg::Event::OnButtonClick => {}
+                    nwg::Event::OnNotice => {
+                        // A drawn button was clicked, or a download finished.
+                        if let Some(clicked) = crate::theme::take_click() {
+                            dock.on_click(clicked);
+                        } else {
+                            dock.finish_job();
+                        }
+                    }
                     // The guest's status is polled, not guessed: this is what notices a guest
                     // becoming reachable and writes the boot time down.
                     nwg::Event::OnTimerTick => dock.refresh_guest(),
-                    // A download finished on its own thread; take it here, on the window's.
-                    nwg::Event::OnNotice => dock.finish_job(),
+
                     _ => {}
                 }
             },
@@ -143,39 +158,39 @@ fn run() {
 /// expand to one call each.
 macro_rules! show {
     ($visible:expr, $($control:expr),* $(,)?) => {
-        $( $control.set_visible($visible); )*
+        $( crate::theme::set_visible($control, $visible); )*
     };
 }
 
 impl Dock {
-    fn on_click(&self, handle: nwg::ControlHandle) {
-        if handle == self.nav_apps.handle {
+    fn on_click(&self, handle: u32) {
+        if handle == self.nav_apps {
             self.show(View::Apps);
-        } else if handle == self.nav_store.handle {
+        } else if handle == self.nav_store {
             self.show(View::Store);
-        } else if handle == self.nav_settings.handle {
+        } else if handle == self.nav_settings {
             self.show(View::Settings);
-        } else if handle == self.nav_updates.handle {
+        } else if handle == self.nav_updates {
             self.show(View::Updates);
-        } else if handle == self.nav_about.handle {
+        } else if handle == self.nav_about {
             self.show(View::About);
-        } else if handle == self.btn_start.handle {
+        } else if handle == self.btn_start {
             self.toggle_guest();
-        } else if handle == self.btn_add_apk.handle {
+        } else if handle == self.btn_add_apk {
             self.add_apk();
-        } else if handle == self.btn_open_app.handle {
+        } else if handle == self.btn_open_app {
             self.open_selected_app();
-        } else if handle == self.btn_own_window.handle {
+        } else if handle == self.btn_own_window {
             self.open_own_window();
-        } else if handle == self.btn_save_settings.handle {
+        } else if handle == self.btn_save_settings {
             self.save_settings();
-        } else if handle == self.btn_store_import.handle {
+        } else if handle == self.btn_store_import {
             self.load_catalogue();
-        } else if handle == self.btn_store_search.handle {
+        } else if handle == self.btn_store_search {
             self.search_store();
-        } else if handle == self.btn_store_install.handle {
+        } else if handle == self.btn_store_install {
             self.install_from_store();
-        } else if handle == self.btn_check_engine.handle {
+        } else if handle == self.btn_check_engine {
             match self.engine.install() {
                 Ok(report) => {
                     crate::theme::set_text(self.update_status, report.detail.as_str());
@@ -187,7 +202,7 @@ impl Dock {
                 }
             }
             self.refresh_engine();
-        } else if handle == self.btn_repo.handle {
+        } else if handle == self.btn_repo {
             open_in_browser("https://github.com/amdghedy/apk-on-pc");
         }
     }
@@ -237,8 +252,10 @@ impl Dock {
     pub fn refresh_guest(&self) {
         let status = self.engine.status();
         let running = status.state != GuestState::NotRunning;
-        self.btn_start
-            .set_text(if running { "Stop Android" } else { "Start Android" });
+        crate::theme::set_label(
+            self.btn_start,
+            if running { "Stop Android" } else { "Start Android" },
+        );
         crate::theme::set_text(self.footer_guest, match status.state {
             GuestState::Running => "Android is running",
             GuestState::Starting => "Android is starting",
@@ -285,7 +302,7 @@ impl Dock {
 
     /// Open the selected app inside the running guest, by its real package and launcher screen.
     fn open_selected_app(&self) {
-        let Some(row) = self.apps_list.selected_item() else {
+        let Some(row) = crate::theme::selected(self.apps_list) else {
             self.message("Choose an app in the list first.");
             return;
         };
@@ -399,29 +416,16 @@ impl Dock {
 
     fn fill_store_list(&self, query: &str) {
         let hits = self.store.borrow().search(query, 200);
-        self.store_list.clear();
+        let mut rows: Vec<Vec<String>> = Vec::with_capacity(hits.len());
         for app in &hits {
             let size = if app.size >= 1_000_000 {
                 format!("{:.1} MB", app.size as f64 / 1_000_000.0)
             } else {
                 format!("{} KB", app.size / 1000)
             };
-            self.store_list.insert_item(nwg::InsertListViewItem {
-                index: None,
-                column_index: 0,
-                text: Some(app.name.clone()),
-                ..Default::default()
-            });
-            let row = self.store_list.len() as i32 - 1;
-            for (column, text) in [(1, app.version_name.clone()), (2, size), (3, app.summary.clone())] {
-                self.store_list.insert_item(nwg::InsertListViewItem {
-                    index: Some(row),
-                    column_index: column,
-                    text: Some(text),
-                    ..Default::default()
-                });
-            }
+            rows.push(vec![app.name.clone(), app.version_name.clone(), size, app.summary.clone()]);
         }
+        crate::theme::set_rows(self.store_list, rows);
         *self.store_hits.borrow_mut() = hits.clone();
         crate::theme::set_text(self.txt_store_status, &match hits.len() {
             0 if query.trim().is_empty() => "The catalogue is loaded and empty, which is odd.".to_string(),
@@ -435,7 +439,7 @@ impl Dock {
     /// Install the chosen app: download from the catalogue's own repository, check the SHA-256 the
     /// catalogue published, then hand the file to the engine.
     fn install_from_store(&self) {
-        let Some(row) = self.store_list.selected_item() else {
+        let Some(row) = crate::theme::selected(self.store_list) else {
             crate::theme::set_text(self.txt_store_status, "Choose an app in the list first.");
             return;
         };
@@ -464,7 +468,7 @@ impl Dock {
     /// Show the chosen app in a window of its own, decoded here, rather than in the guest.
     /// Everything this needs is asked for in order, and every refusal is a sentence.
     fn open_own_window(&self) {
-        let Some(row) = self.apps_list.selected_item() else {
+        let Some(row) = crate::theme::selected(self.apps_list) else {
             self.message("Choose an app in the list first.");
             return;
         };
@@ -569,7 +573,7 @@ impl Dock {
 
     pub fn refresh_apps(&self) {
         let files = apk_files(&self.root);
-        self.apps_list.clear();
+        let mut rows: Vec<Vec<String>> = Vec::with_capacity(files.len());
         self.app_paths.borrow_mut().clear();
         for path in &files {
             let file = path
@@ -591,17 +595,10 @@ impl Dock {
                 ),
                 Err(_) => (stem, String::new(), "not readable".to_string()),
             };
-            self.apps_list.insert_items_row(
-                None,
-                &[
-                    ui::cell(0, &label),
-                    ui::cell(1, &version),
-                    ui::cell(2, &package),
-                    ui::cell(3, &file),
-                ],
-            );
+            rows.push(vec![label, version, package, file]);
             self.app_paths.borrow_mut().push(path.clone());
         }
+        crate::theme::set_rows(self.apps_list, rows);
         crate::theme::set_text(self.txt_app_count, &format!(
             "{} installed",
             if files.is_empty() { 0 } else { files.len() }
@@ -672,19 +669,14 @@ impl Dock {
         let updates = view == View::Updates;
         let about = view == View::About;
 
-        for (button, active, label) in [
-            (&self.nav_apps, apps, "Apps"),
-            (&self.nav_store, store, "Store"),
-            (&self.nav_settings, settings, "Settings"),
-            (&self.nav_updates, updates, "Updates"),
-            (&self.nav_about, about, "About"),
+        for (button, active) in [
+            (self.nav_apps, apps),
+            (self.nav_store, store),
+            (self.nav_settings, settings),
+            (self.nav_updates, updates),
+            (self.nav_about, about),
         ] {
-            let shown = if active {
-                format!("> {label}")
-            } else {
-                label.to_string()
-            };
-            button.set_text(&shown);
+            crate::theme::set_active(button, active);
         }
 
         // The drawn text knows which page it belongs to; only the real controls are switched here.
@@ -699,28 +691,25 @@ impl Dock {
 
         show!(
             apps,
-            &self.apps_list,
-            &self.btn_add_apk,
-            &self.btn_open_app,
-            &self.btn_own_window
+            self.apps_list,
+            self.btn_add_apk,
+            self.btn_open_app,
+            self.btn_own_window
         );
         show!(
             store,
-            &self.txt_store_search,
-            &self.btn_store_search,
-            &self.btn_store_import,
-            &self.store_list,
-            &self.btn_store_install
+            self.btn_store_search,
+            self.btn_store_import,
+            self.store_list,
+            self.btn_store_install
         );
-        show!(
-            settings,
-            &self.txt_memory,
-            &self.txt_cores,
-            &self.txt_port,
-            &self.btn_save_settings
-        );
-        show!(updates, &self.btn_check_engine);
-        show!(about, &self.btn_repo);
+        self.txt_store_search.set_visible(store);
+        show!(settings, self.btn_save_settings);
+        self.txt_memory.set_visible(settings);
+        self.txt_cores.set_visible(settings);
+        self.txt_port.set_visible(settings);
+        show!(updates, self.btn_check_engine);
+        show!(about, self.btn_repo);
     }
 }
 

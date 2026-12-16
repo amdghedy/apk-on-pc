@@ -93,6 +93,40 @@ struct Line {
     visible: bool,
 }
 
+/// One button the window draws. It has no window of its own: the window's own mouse messages decide
+/// when it is hovered, pressed and clicked, which is the only way to be sure of the drawing.
+struct ButtonItem {
+    id: u32,
+    #[allow(dead_code)]
+    page: u8,
+    rect: Rect,
+    label: String,
+    role: Role,
+    active: bool,
+    visible: bool,
+    hover: bool,
+    pressed: bool,
+}
+
+/// One table the window draws: a header, rows, a selection and a scroll offset.
+struct TableItem {
+    id: u32,
+    #[allow(dead_code)]
+    page: u8,
+    rect: Rect,
+    columns: Vec<(String, i32)>,
+    rows: Vec<Vec<String>>,
+    selected: Option<usize>,
+    scroll: usize,
+    visible: bool,
+}
+
+static BUTTONS: Mutex<Option<Vec<ButtonItem>>> = Mutex::new(None);
+static TABLES: Mutex<Option<Vec<TableItem>>> = Mutex::new(None);
+static CLICKS: Mutex<Option<Vec<u32>>> = Mutex::new(None);
+static HOVER: AtomicU32 = AtomicU32::new(0);
+static PRESSING: AtomicU32 = AtomicU32::new(0);
+
 /// The page a line belongs to. `EVERY` means it is always shown.
 pub const EVERY: u8 = 255;
 
@@ -152,6 +186,96 @@ pub fn show_page(page: u8) {
     repaint();
 }
 
+/// Put a button on the window. The returned id is how it is changed and how a click is reported.
+pub fn button(page: u8, rect: (i32, i32, i32, i32), label: &str, role: Role) -> u32 {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let item = ButtonItem {
+        id,
+        page,
+        rect: Rect {
+            left: rect.0,
+            top: rect.1,
+            right: rect.0 + rect.2,
+            bottom: rect.1 + rect.3,
+        },
+        label: label.to_string(),
+        role,
+        active: false,
+        visible: page == EVERY,
+        hover: false,
+        pressed: false,
+    };
+    if let Ok(mut held) = BUTTONS.lock() {
+        held.get_or_insert_with(Vec::new).push(item);
+    }
+    id
+}
+
+pub fn set_label(id: u32, label: &str) {
+    if let Ok(mut held) = BUTTONS.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
+            item.label = label.to_string();
+        }
+    }
+    repaint();
+}
+
+pub fn set_active(id: u32, active: bool) {
+    if let Ok(mut held) = BUTTONS.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
+            item.active = active;
+        }
+    }
+    repaint();
+}
+
+/// Put a table on the window. Columns are a caption and a width.
+pub fn table(page: u8, rect: (i32, i32, i32, i32), columns: &[(&str, i32)]) -> u32 {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let item = TableItem {
+        id,
+        page,
+        rect: Rect {
+            left: rect.0,
+            top: rect.1,
+            right: rect.0 + rect.2,
+            bottom: rect.1 + rect.3,
+        },
+        columns: columns.iter().map(|(name, width)| (name.to_string(), *width)).collect(),
+        rows: Vec::new(),
+        selected: None,
+        scroll: 0,
+        visible: page == EVERY,
+    };
+    if let Ok(mut held) = TABLES.lock() {
+        held.get_or_insert_with(Vec::new).push(item);
+    }
+    id
+}
+
+pub fn set_rows(id: u32, rows: Vec<Vec<String>>) {
+    if let Ok(mut held) = TABLES.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
+            item.rows = rows;
+            item.selected = None;
+            item.scroll = 0;
+        }
+    }
+    repaint();
+}
+
+pub fn selected(id: u32) -> Option<usize> {
+    TABLES.lock().ok().and_then(|held| {
+        held.as_ref()
+            .and_then(|list| list.iter().find(|t| t.id == id).and_then(|t| t.selected))
+    })
+}
+
+/// A click on a drawn button, once.
+pub fn take_click() -> Option<u32> {
+    CLICKS.lock().ok().and_then(|mut held| held.as_mut().and_then(|list| list.pop()))
+}
+
 /// What a button is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -180,44 +304,12 @@ struct Rect {
     bottom: i32,
 }
 
-#[repr(C)]
-struct DrawItem {
-    ctl_type: u32,
-    ctl_id: u32,
-    item_id: u32,
-    item_action: u32,
-    item_state: u32,
-    hwnd_item: Hwnd,
-    hdc: Hdc,
-    rc_item: Rect,
-    item_data: usize,
-}
 
 #[repr(C)]
-struct NotifyHead {
-    hwnd_from: Hwnd,
-    id_from: usize,
-    code: u32,
-}
-
-#[repr(C)]
-struct ListDraw {
-    head: NotifyHead,
-    draw_stage: u32,
-    item_spec: usize,
-    rc: Rect,
-    item_lparam: isize,
-    clr_text: u32,
-    clr_text_bk: u32,
-    sub_item: i32,
-    item_type: u32,
-    clr_face: u32,
-    icon_effect: i32,
-    icon_phase: i32,
-    part_id: i32,
-    state_id: i32,
-    rc_text: Rect,
-    align: u32,
+#[derive(Default, Clone, Copy)]
+struct Point {
+    x: i32,
+    y: i32,
 }
 
 #[repr(C)]
@@ -233,18 +325,12 @@ struct Paint {
 
 const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
-const WM_DRAWITEM: u32 = 0x002B;
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
-const WM_NOTIFY: u32 = 0x004E;
-const BM_GETSTATE: u32 = 0x00F2;
-const NM_CUSTOMDRAW: u32 = 0xFFFF_FFF4;
-const CDDS_PREPAINT: u32 = 0x0000_0001;
-const CDDS_ITEMPREPAINT: u32 = 0x0001_0001;
-const CDRF_DODEFAULT: isize = 0;
-const CDRF_NEWFONT: isize = 0x0000_0002;
-const CDRF_NOTIFYITEMDRAW: isize = 0x0000_0020;
-const BST_PUSHED: isize = 0x0004;
 const GWLP_WNDPROC: i32 = -4;
 const DT_LEFT: u32 = 0x0000;
 const DT_TOP: u32 = 0x0000;
@@ -263,9 +349,8 @@ extern "system" {
     fn CallWindowProcW(previous: WndProc, hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult;
     fn DefWindowProcW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult;
     fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
-    fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
-    fn GetWindowTextW(hwnd: Hwnd, buffer: *mut u16, max: i32) -> i32;
-    fn SendMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult;
+    fn GetCursorPos(point: *mut Point) -> i32;
+    fn ScreenToClient(hwnd: Hwnd, point: *mut Point) -> i32;
     fn DrawTextW(dc: Hdc, text: *const u16, len: i32, rect: *mut Rect, flags: u32) -> i32;
     fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
     fn BeginPaint(hwnd: Hwnd, paint: *mut Paint) -> Hdc;
@@ -342,29 +427,17 @@ fn font(pixels: i32, weight: i32) -> Hfont {
     std::ptr::null_mut()
 }
 
-static TOP: AtomicUsize = AtomicUsize::new(0);
-static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
-static ROLES: Mutex<Option<Vec<(usize, Role)>>> = Mutex::new(None);
+/// A way to wake the window's event loop when a drawn button is clicked.
+static SINK: Mutex<Option<nwg::NoticeSender>> = Mutex::new(None);
 
-/// Say what a button is for. Anything not registered is an ordinary button.
-pub fn set_role(handle: &nwg::ControlHandle, role: Role) {
-    let Some(raw) = handle.hwnd() else { return };
-    if let Ok(mut held) = ROLES.lock() {
-        let list = held.get_or_insert_with(Vec::new);
-        list.retain(|(h, _)| *h != raw as usize);
-        list.push((raw as usize, role));
+pub fn set_click_sink(sender: nwg::NoticeSender) {
+    if let Ok(mut held) = SINK.lock() {
+        *held = Some(sender);
     }
 }
 
-fn role_of(hwnd: usize) -> Role {
-    ROLES
-        .lock()
-        .ok()
-        .and_then(|held| {
-            held.as_ref().and_then(|list| list.iter().find(|(h, _)| *h == hwnd).map(|(_, r)| *r))
-        })
-        .unwrap_or(Role::Quiet)
-}
+static TOP: AtomicUsize = AtomicUsize::new(0);
+static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
 
 /// Put the painting on a window. Call once, after the controls exist.
 pub fn apply(window: &nwg::Window) {
@@ -456,83 +529,49 @@ fn radius(height: i32) -> i32 {
     (height / 4).clamp(6, 12)
 }
 
-fn paint_button(item: &DrawItem) {
-    let pressed = item.item_state & 0x0001 != 0
-        || unsafe { SendMessageW(item.hwnd_item, BM_GETSTATE, 0, 0) } & BST_PUSHED != 0;
-    let text = unsafe {
-        let length = GetWindowTextLengthW(item.hwnd_item);
-        if length <= 0 {
-            String::new()
-        } else {
-            let mut buffer = vec![0u16; length as usize + 1];
-            let read = GetWindowTextW(item.hwnd_item, buffer.as_mut_ptr(), length + 1);
-            if read <= 0 {
-                String::new()
-            } else {
-                String::from_utf16_lossy(&buffer[..read as usize])
-            }
-        }
-    };
-
-    let role = role_of(item.hwnd_item as usize);
-    let active = text.starts_with("> ");
-    let (body, ink, border) = match role {
+fn draw_button(dc: Hdc, item: &ButtonItem) {
+    let (body, ink, border) = match item.role {
         Role::Primary => {
-            let shade = if pressed { [76, 116, 224] } else { ACCENT };
+            let shade = if item.pressed { [76, 116, 224] } else { ACCENT };
             (shade, ON_ACCENT, shade)
         }
-        Role::Nav if active => (ACTIVE, INK, ACTIVE),
+        Role::Nav if item.active => (ACTIVE, INK, ACTIVE),
+        Role::Nav if item.hover => (SURFACE, INK, SURFACE),
         Role::Nav => (PANEL, INK, PANEL),
-        Role::Quiet => {
-            if pressed {
-                (PRESSED, INK, EDGE)
-            } else {
-                (SURFACE, INK, EDGE)
-            }
-        }
+        Role::Quiet if item.pressed => (PRESSED, INK, EDGE),
+        Role::Quiet if item.hover => ([44, 53, 68], INK, EDGE),
+        Role::Quiet => (SURFACE, INK, EDGE),
     };
-
     unsafe {
-        let dc = item.hdc;
-        // The corner outside the rounded shape has to be the colour behind the button.
-        FillRect(dc, &item.rc_item, brush(behind(item.rc_item.left, item.rc_item.top)));
-        let corner = radius(item.rc_item.bottom - item.rc_item.top);
+        FillRect(dc, &item.rect, brush(behind(item.rect.left, item.rect.top)));
+        let corner = radius(item.rect.bottom - item.rect.top);
         let pen = CreatePen(0, 1, colour(border));
         let old_pen = SelectObject(dc, pen);
         let old_brush = SelectObject(dc, brush(body));
-        RoundRect(
-            dc,
-            item.rc_item.left,
-            item.rc_item.top,
-            item.rc_item.right,
-            item.rc_item.bottom,
-            corner,
-            corner,
-        );
+        RoundRect(dc, item.rect.left, item.rect.top, item.rect.right, item.rect.bottom, corner, corner);
         SelectObject(dc, old_brush);
         SelectObject(dc, old_pen);
         DeleteObject(pen);
 
-        if role == Role::Nav && active {
+        if item.role == Role::Nav && item.active {
             let bar = Rect {
-                left: item.rc_item.left + 8,
-                top: item.rc_item.top + 9,
-                right: item.rc_item.left + 11,
-                bottom: item.rc_item.bottom - 9,
+                left: item.rect.left + 8,
+                top: item.rect.top + 9,
+                right: item.rect.left + 11,
+                bottom: item.rect.bottom - 9,
             };
             FillRect(dc, &bar, brush(ACCENT));
         }
 
-        SelectObject(dc, font(15, if role == Role::Primary { 600 } else { 400 }));
+        SelectObject(dc, font(15, if item.role == Role::Primary { 600 } else { 400 }));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, colour(ink));
-        let label = text.strip_prefix("> ").unwrap_or(&text);
-        let shown: Vec<u16> = label.encode_utf16().collect();
+        let shown: Vec<u16> = item.label.encode_utf16().collect();
         let mut area = Rect {
-            left: item.rc_item.left + 10,
-            top: item.rc_item.top,
-            right: item.rc_item.right - 10,
-            bottom: item.rc_item.bottom,
+            left: item.rect.left + 10,
+            top: item.rect.top,
+            right: item.rect.right - 10,
+            bottom: item.rect.bottom,
         };
         DrawTextW(
             dc,
@@ -541,6 +580,132 @@ fn paint_button(item: &DrawItem) {
             &mut area,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
+    }
+}
+
+const HEADER_HEIGHT: i32 = 34;
+const ROW_HEIGHT: i32 = 30;
+
+fn draw_table(dc: Hdc, item: &TableItem) {
+    unsafe {
+        let header = Rect {
+            left: item.rect.left,
+            top: item.rect.top,
+            right: item.rect.right,
+            bottom: item.rect.top + HEADER_HEIGHT,
+        };
+        FillRect(dc, &header, brush(PANEL));
+        let body = Rect {
+            left: item.rect.left,
+            top: header.bottom,
+            right: item.rect.right,
+            bottom: item.rect.bottom,
+        };
+        FillRect(dc, &body, brush(PAPER));
+
+        SetBkMode(dc, TRANSPARENT);
+
+        // The column captions.
+        let mut x = item.rect.left + 12;
+        SelectObject(dc, font(12, 600));
+        SetTextColor(dc, colour(MUTED));
+        for (name, width) in &item.columns {
+            let shown: Vec<u16> = name.encode_utf16().collect();
+            let mut area = Rect {
+                left: x,
+                top: item.rect.top,
+                right: x + width - 12,
+                bottom: header.bottom,
+            };
+            DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            x += width;
+        }
+        let rule = Rect {
+            left: item.rect.left,
+            top: header.bottom - 1,
+            right: item.rect.right,
+            bottom: header.bottom,
+        };
+        FillRect(dc, &rule, brush(EDGE));
+
+        // The rows that fit.
+        let room = (body.bottom - body.top) / ROW_HEIGHT;
+        for (offset, row) in item.rows.iter().skip(item.scroll).take(room.max(0) as usize).enumerate() {
+            let index = item.scroll + offset;
+            let top = body.top + offset as i32 * ROW_HEIGHT;
+            let band = Rect { left: item.rect.left, top, right: item.rect.right, bottom: top + ROW_HEIGHT };
+            if item.selected == Some(index) {
+                FillRect(dc, &band, brush(ACTIVE));
+            }
+            let mut x = item.rect.left + 12;
+            SelectObject(dc, font(14, 400));
+            SetTextColor(dc, colour(INK));
+            for (column, (_, width)) in item.columns.iter().enumerate() {
+                let cell = row.get(column).map(String::as_str).unwrap_or("");
+                let shown: Vec<u16> = cell.encode_utf16().collect();
+                let mut area = Rect { left: x, top, right: x + width - 12, bottom: top + ROW_HEIGHT };
+                DrawTextW(dc, shown.as_ptr(), shown.len() as i32, &mut area, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                x += width;
+            }
+        }
+    }
+}
+
+fn paint_buttons(dc: Hdc) {
+    let Ok(held) = BUTTONS.lock() else { return };
+    let Some(items) = held.as_ref() else { return };
+    for item in items.iter().filter(|item| item.visible) {
+        draw_button(dc, item);
+    }
+}
+
+fn paint_tables(dc: Hdc) {
+    let Ok(held) = TABLES.lock() else { return };
+    let Some(items) = held.as_ref() else { return };
+    for item in items.iter().filter(|item| item.visible) {
+        draw_table(dc, item);
+    }
+}
+
+fn cursor(hwnd: Hwnd) -> (i32, i32) {
+    let mut point = Point::default();
+    unsafe {
+        GetCursorPos(&mut point);
+        ScreenToClient(hwnd, &mut point);
+    }
+    (point.x, point.y)
+}
+
+fn button_at(x: i32, y: i32) -> Option<u32> {
+    let held = BUTTONS.lock().ok()?;
+    let items = held.as_ref()?;
+    items
+        .iter()
+        .filter(|item| item.visible)
+        .find(|item| x >= item.rect.left && x < item.rect.right && y >= item.rect.top && y < item.rect.bottom)
+        .map(|item| item.id)
+}
+
+fn table_at(x: i32, y: i32) -> Option<u32> {
+    let held = TABLES.lock().ok()?;
+    let items = held.as_ref()?;
+    items
+        .iter()
+        .filter(|item| item.visible)
+        .find(|item| x >= item.rect.left && x < item.rect.right && y >= item.rect.top && y < item.rect.bottom)
+        .map(|item| item.id)
+}
+
+fn set_button_state(id: u32, hover: Option<bool>, pressed: Option<bool>) {
+    if let Ok(mut held) = BUTTONS.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
+            if let Some(value) = hover {
+                item.hover = value;
+            }
+            if let Some(value) = pressed {
+                item.pressed = value;
+            }
+        }
     }
 }
 
@@ -560,8 +725,67 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
                 let mut client = Rect::default();
                 unsafe { GetClientRect(hwnd, &mut client) };
                 paint_surfaces(dc, client);
+                paint_tables(dc);
                 paint_lines(dc);
+                paint_buttons(dc);
                 unsafe { EndPaint(hwnd, &state) };
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = cursor(hwnd);
+            let found = button_at(x, y).unwrap_or(0);
+            if HOVER.swap(found, Ordering::Relaxed) != found {
+                if let Some(previous_id) = Some(HOVER.load(Ordering::Relaxed)).filter(|id| *id != 0) {
+                    let _ = previous_id;
+                }
+                repaint();
+            }
+            // Hover is a per-button flag, so set it on every button, not only the one under the
+            // cursor: a stale highlight on a button the cursor has left looks broken.
+            if let Ok(mut held) = BUTTONS.lock() {
+                if let Some(items) = held.as_mut() {
+                    for item in items.iter_mut() {
+                        item.hover = item.id == found;
+                    }
+                }
+            }
+            unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = cursor(hwnd);
+            let found = button_at(x, y).unwrap_or(0);
+            PRESSING.store(found, Ordering::Relaxed);
+            if found != 0 {
+                set_button_state(found, None, Some(true));
+                repaint();
+            } else if let Some(table) = table_at(x, y) {
+                select_row(table, x, y);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = cursor(hwnd);
+            let pressed = PRESSING.swap(0, Ordering::Relaxed);
+            if pressed != 0 {
+                set_button_state(pressed, None, Some(false));
+                if button_at(x, y) == Some(pressed) {
+                    if let Ok(mut held) = CLICKS.lock() {
+                        held.get_or_insert_with(Vec::new).push(pressed);
+                    }
+                    if let Some(sink) = SINK.lock().ok().and_then(|held| held.clone()) {
+                        sink.notice();
+                    }
+                }
+                repaint();
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((w >> 16) as i16) as i32;
+            let (x, y) = cursor(hwnd);
+            if let Some(id) = table_at(x, y) {
+                scroll_table(id, if delta < 0 { 3 } else { -3 });
             }
             0
         }
@@ -582,45 +806,34 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
             }
             brush(SURFACE) as Lresult
         }
-        WM_DRAWITEM => {
-            let item = l as *const DrawItem;
-            if item.is_null() {
-                return 0;
-            }
-            let item = unsafe { &*item };
-            if item.ctl_type != 1 {
-                return unsafe { CallWindowProcW(previous, hwnd, msg, w, l) };
-            }
-            paint_button(item);
-            1
-        }
-        WM_NOTIFY => {
-            let head = l as *const NotifyHead;
-            if !head.is_null() && unsafe { (*head).code } == NM_CUSTOMDRAW {
-                let draw = l as *mut ListDraw;
-                let draw = unsafe { &mut *draw };
-                if draw.draw_stage == CDDS_PREPAINT {
-                    return CDRF_NOTIFYITEMDRAW;
-                }
-                if draw.draw_stage == CDDS_ITEMPREPAINT {
-                    draw.clr_text = colour(INK);
-                    draw.clr_text_bk = colour(PAPER);
-                    return CDRF_NEWFONT;
-                }
-                return CDRF_DODEFAULT;
-            }
-            unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
-        }
         _ => unsafe { CallWindowProcW(previous, hwnd, msg, w, l) },
     }
 }
 
-/// The flags a button needs to be drawn here: owner-draw, visible, reachable with Tab.
-pub fn owner_drawn() -> nwg::ButtonFlags {
-    const BS_OWNERDRAW: u32 = 0x0000_000B;
-    const WS_TABSTOP: u32 = 0x0001_0000;
-    const WS_VISIBLE: u32 = 0x1000_0000;
-    // The flags type only knows the styles the library itself uses, so the owner-draw bit has to be
-    // kept rather than masked away.
-    unsafe { nwg::ButtonFlags::from_bits_unchecked(BS_OWNERDRAW | WS_TABSTOP | WS_VISIBLE) }
+fn select_row(id: u32, _x: i32, y: i32) {
+    if let Ok(mut held) = TABLES.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
+            let top = item.rect.top + HEADER_HEIGHT;
+            if y < top {
+                return;
+            }
+            let index = item.scroll + ((y - top) / ROW_HEIGHT) as usize;
+            if index < item.rows.len() {
+                item.selected = Some(index);
+            }
+        }
+    }
+    repaint();
+}
+
+fn scroll_table(id: u32, by: i32) {
+    if let Ok(mut held) = TABLES.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
+            let room = ((item.rect.bottom - item.rect.top - HEADER_HEIGHT) / ROW_HEIGHT).max(1) as usize;
+            let most = item.rows.len().saturating_sub(room);
+            let next = (item.scroll as i32 + by).clamp(0, most as i32);
+            item.scroll = next as usize;
+        }
+    }
+    repaint();
 }
