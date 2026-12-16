@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod jobs;
 mod ui;
 mod viewer;
 
@@ -123,6 +124,8 @@ fn run() {
                     // The guest's status is polled, not guessed: this is what notices a guest
                     // becoming reachable and writes the boot time down.
                     nwg::Event::OnTimerTick => dock.refresh_guest(),
+                    // A download finished on its own thread; take it here, on the window's.
+                    nwg::Event::OnNotice => dock.finish_job(),
                     _ => {}
                 }
             },
@@ -317,30 +320,69 @@ impl Dock {
     /// Fetch the catalogue from f-droid.org and keep it. This is the only address the Store
     /// reads, and it happens on this thread so the window needs no second one.
     fn load_catalogue(&self) {
-        self.txt_store_status.set_text("Reading the catalogue from f-droid.org. This takes a moment.");
-        let result = {
-            let mut store = self.store.borrow_mut();
-            store.refresh(&mut droiddock_store::net::WinHttp)
-        };
-        match result {
-            Ok(count) => {
-                self.txt_store_status.set_text(&format!(
-                    "The catalogue has {count} apps in it. Type a name and press Search."
-                ));
-                self.fill_store_list("");
-            }
-            Err(why) => {
-                let cached = self.store.borrow_mut().from_cache();
-                self.txt_store_status.set_text(&match cached {
-                    Some(count) => format!(
-                        "The catalogue could not be read ({why}). The copy saved earlier, with {count} apps, is being used instead."
-                    ),
-                    None => format!(
-                        "The catalogue could not be read: {why}. Nothing was changed. Check the connection and press Load catalogue again."
-                    ),
-                });
-            }
+        if self.jobs.is_busy() {
+            self.txt_store_status.set_text("Still working on the last download. Give it a moment.");
+            return;
         }
+        self.txt_store_status.set_text(
+            "Reading the catalogue from f-droid.org. The window stays usable while it downloads.",
+        );
+        self.jobs.fetch_catalogue();
+    }
+
+    /// Take whatever the worker finished: a catalogue, or an APK for the Store to check.
+    pub fn finish_job(&self) {
+        match self.jobs.take() {
+            Some(crate::jobs::Done::Catalogue(Ok(bytes))) => match self.store.borrow_mut().accept(&bytes) {
+                Ok(count) => {
+                    self.txt_store_status.set_text(&format!(
+                        "The catalogue has {count} apps in it. Type a name and press Search."
+                    ));
+                    self.fill_store_list("");
+                }
+                Err(why) => self.catalogue_failed(&why),
+            },
+            Some(crate::jobs::Done::Catalogue(Err(why))) => self.catalogue_failed(&why),
+            Some(crate::jobs::Done::Apk(app, Ok(bytes))) => {
+                let apks = self.root.join("apks");
+                let result = {
+                    let store = self.store.borrow();
+                    store.install_downloaded(&app, &bytes, self.engine.as_ref(), &apks)
+                };
+                match result {
+                    Ok(path) => {
+                        self.txt_store_status.set_text(&format!(
+                            "{} is installed. It is in the list on the Apps page, and the file is kept at {}.",
+                            app.name,
+                            path.display()
+                        ));
+                        self.refresh_apps();
+                    }
+                    Err(error) => {
+                        log_failure(&self.root, &error.sentence());
+                        self.txt_store_status.set_text(&error.sentence());
+                    }
+                }
+            }
+            Some(crate::jobs::Done::Apk(app, Err(why))) => {
+                let sentence = format!("{} could not be downloaded: {why}. Nothing was installed.", app.name);
+                log_failure(&self.root, &sentence);
+                self.txt_store_status.set_text(&sentence);
+            }
+            None => {}
+        }
+    }
+
+    fn catalogue_failed(&self, why: &str) {
+        let cached = self.store.borrow_mut().from_cache();
+        self.txt_store_status.set_text(&match cached {
+            Some(count) => format!(
+                "The catalogue could not be read ({why}). The copy saved earlier, with {count} apps, is being used instead."
+            ),
+            None => format!(
+                "The catalogue could not be read: {why}. Nothing was changed. Check the connection and press Load catalogue again."
+            ),
+        });
     }
 
     /// Search what is loaded, and load it first if it has never been read.
@@ -408,26 +450,15 @@ impl Dock {
             );
             return;
         }
-        self.txt_store_status.set_text(&format!("Downloading {} ...", app.name));
-        let apks = self.root.join("apks");
-        let result = {
-            let store = self.store.borrow();
-            store.install(&app, &mut droiddock_store::net::WinHttp, self.engine.as_ref(), &apks)
-        };
-        match result {
-            Ok(path) => {
-                self.txt_store_status.set_text(&format!(
-                    "{} is installed. It is in the list on the Apps page, and the file is kept at {}.",
-                    app.name,
-                    path.display()
-                ));
-                self.refresh_apps();
-            }
-            Err(error) => {
-                log_failure(&self.root, &error.sentence());
-                self.txt_store_status.set_text(&error.sentence());
-            }
+        if self.jobs.is_busy() {
+            self.txt_store_status.set_text("Still working on the last download. Give it a moment.");
+            return;
         }
+        self.txt_store_status.set_text(&format!(
+            "Downloading {} from f-droid.org. The window stays usable while it downloads.",
+            app.name
+        ));
+        self.jobs.fetch_apk(app);
     }
 
     /// Show the chosen app in a window of its own, decoded here, rather than in the guest.

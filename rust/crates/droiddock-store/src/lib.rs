@@ -58,6 +58,21 @@ impl Store {
         Ok(count)
     }
 
+    /// Take a catalogue that was fetched elsewhere: parse it, keep it, and say how many apps.
+    /// The file is only replaced once the new one has parsed.
+    pub fn accept(&mut self, body: &[u8]) -> Result<usize, String> {
+        let text = String::from_utf8(body.to_vec())
+            .map_err(|_| "The catalogue came back as bytes that are not text.".to_string())?;
+        let catalogue = Catalogue::parse(&text)?;
+        let count = catalogue.len();
+        if let Some(parent) = self.cache.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&self.cache, text.as_bytes());
+        self.catalogue = Some(catalogue);
+        Ok(count)
+    }
+
     pub fn is_ready(&self) -> bool {
         self.catalogue.is_some()
     }
@@ -78,8 +93,31 @@ impl Store {
         }
     }
 
-    /// Download one app, check it, and hand it to the engine. The file stays in `apks` so the
-    /// person can install it again or move it, and so a failed install is not a lost download.
+    /// Check a downloaded APK and hand it to the engine. The file stays in `apks` so the person can
+    /// install it again or move it, and so a failed install is not a lost download.
+    pub fn install_downloaded(
+        &self,
+        app: &App,
+        bytes: &[u8],
+        engine: &dyn Engine,
+        apks: &Path,
+    ) -> Result<PathBuf, EngineError> {
+        catalogue::verify(bytes, &app.sha256).map_err(|why| {
+            EngineError::refused(format!(
+                "The download of {} did not match the fingerprint the catalogue published ({why}), so it was thrown away and nothing was installed.",
+                app.name
+            ))
+        })?;
+        std::fs::create_dir_all(apks).ok();
+        let path = apks.join(&app.apk_name);
+        std::fs::write(&path, bytes).map_err(|why| {
+            EngineError::refused(format!("{} could not be saved beside the app: {why}", app.name))
+        })?;
+        engine.install_apk(&path)?;
+        Ok(path)
+    }
+
+    /// Download one app, check it, and hand it to the engine.
     pub fn install(
         &self,
         app: &App,

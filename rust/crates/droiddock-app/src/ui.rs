@@ -54,6 +54,8 @@ pub struct Dock {
     pub noted: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Whether the person has already been told the guest is not answering.
     pub complained: std::cell::Cell<bool>,
+    /// Work that happens on a thread of its own, so a download never freezes the window.
+    pub jobs: crate::jobs::Jobs,
     #[allow(dead_code)]
     fonts: Vec<nwg::Font>,
 
@@ -134,6 +136,7 @@ impl Dock {
             .center(true)
             .build(&mut window)
             .expect("window");
+        let jobs = crate::jobs::Jobs::new(&window);
 
         let mut fonts = Vec::new();
         let mut make_font = |size: u32, weight: u32| {
@@ -386,10 +389,15 @@ impl Dock {
             .build(&mut txt_about_body)
             .expect("about");
         txt_about_body.set_text(
-            "Run APKPC runs Android apps in their own windows on a Windows PC.\r\n\r\n\
+            "Run APKPC runs Android apps on a Windows PC, each in its own window, with nothing installed.\r\n\r\n\
+             There are two ways to see an app, and both stay: Open in Android shows it inside the \
+             emulator's own window, and Own window shows it in a window of its own, decoded by the \
+             H.264 decoder Windows already has.\r\n\r\n\
              It carries no Android system of its own: the engine folder is an emulator you supply, \
              and every APK you open is one you own. No root, no system app, no modified image.\r\n\r\n\
-             Rust build. The PowerShell build in app\\ still does more, including the Store.",
+             Apps come from the F-Droid catalogue and nowhere else. Anything not in it opens the \
+             vendor's own page in your browser instead.\r\n\r\n\
+             Anything that goes wrong is written to RunAPKPC-error.log beside the exe.",
         );
         let mut btn_repo = nwg::Button::default();
         nwg::Button::builder()
@@ -482,6 +490,7 @@ impl Dock {
             store_hits: std::cell::RefCell::new(Vec::new()),
             noted: std::cell::RefCell::new(std::collections::HashSet::new()),
             complained: std::cell::Cell::new(false),
+            jobs,
             engine_label,
             footer_engine,
             footer_image,
