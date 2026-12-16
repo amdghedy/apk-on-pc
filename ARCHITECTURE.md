@@ -83,6 +83,22 @@ Every one of those effects goes through one trait, `System`: files, processes, P
 emulator, no Windows, no guest. That is the only way this path can be checked on a Linux box, and
 it is why the code was shaped this way.
 
+## One window per app
+
+The path, and where it stands:
+
+1. `adb forward tcp:27183 tcp:27183`, then make sure the helper app is running in the guest.
+2. `CREATEH264 <w> <h> <dpi> <bitrate> <fps>` - the helper makes a virtual display and answers with
+   its display number.
+3. `STREAMH264 <display> <fps>` - the helper answers `csd=inband` and then sends frames as
+   `[4-byte length][1 byte flags][payload]`, bit 0 for a key frame, bit 1 for the SPS and PPS.
+4. Each sample goes to the decoder in `droiddock-mf`: Annex-B in, NV12 out.
+5. NV12 becomes BGRA and goes into a window of its own.
+
+`droiddock-helper` owns the protocol (tested), `droiddock-stream` owns the order and every sentence
+(testing with a scripted link and a fake decoder), `droiddock-mf` owns the decoding. What does not
+exist yet is step 5, the window, and the wiring of all three into the app.
+
 ## Why the layout is its own crate
 
 The machine that builds this cannot open a Windows window, so the geometry cannot be seen. What

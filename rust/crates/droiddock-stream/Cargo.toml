@@ -1,0 +1,9 @@
+[package]
+name = "droiddock-stream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "One app's frames, from adb forward to decoded pictures, with the socket behind a trait"
+
+[dependencies]
+droiddock-helper = { path = "../droiddock-helper" }
