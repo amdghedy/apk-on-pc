@@ -1184,17 +1184,19 @@ impl Engine for QemuEngine {
     /// clipboard unless it is the focused app or the default input method, so the app types into
     /// the app that is already in front instead.
     fn type_text(&self, text: &str) -> Result<(), EngineError> {
+        // The guest first: "Android is not running" is the more useful sentence when both are
+        // wrong, because it is the one the person can act on from this window.
+        if self.guest_pid().is_none() {
+            return Err(EngineError::refused(
+                "Android is not running, so there is nothing to type into.",
+            ));
+        }
         let Some(adb) = self.adb() else {
             return Err(EngineError::refused(
                 "adb.exe was not found, so text cannot be typed into Android yet. See the adb line in the window for where to get it.",
             ));
         };
         let steps = tools::input_text_steps(text).map_err(EngineError::refused)?;
-        if self.guest_pid().is_none() {
-            return Err(EngineError::refused(
-                "Android is not running, so there is nothing to type into.",
-            ));
-        }
         let address = self.address();
         let _ = self.system.run(&adb, &["connect".to_string(), address.clone()]);
         for step in steps {

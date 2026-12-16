@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod clipboard;
 mod jobs;
 mod theme;
 mod trace;
@@ -130,6 +131,16 @@ fn run() {
                         dock.take_dropped(files);
                     }
                     nwg::Event::OnWindowClose => dock.window.close(),
+                    // Copy in Windows, click this window, press Ctrl+V: the text is typed into
+                    // whichever app has focus inside Android. Nothing else can be done about the
+                    // clipboard from outside the guest, and the About page says so.
+                    nwg::Event::OnKeyPress => {
+                        // 0x56 is V. Windows reports the key, not the modifier.
+                        if data.on_key() == 0x56 && crate::clipboard::control_is_down() {
+                            trace::line("Ctrl+V on the window");
+                            dock.paste_from_windows();
+                        }
+                    }
                     nwg::Event::OnButtonClick => {}
                     nwg::Event::OnNotice => {
                         // A drawn button was clicked, or a download finished.
@@ -581,6 +592,22 @@ impl Dock {
         };
 
         self.take_apk(PathBuf::from(chosen));
+    }
+
+    /// Type what Windows has copied into the Android app that has focus.
+    pub fn paste_from_windows(&self) {
+        match crate::clipboard::text() {
+            Ok(text) => {
+                let characters = text.chars().count();
+                match self.engine.type_text(&text) {
+                    Ok(()) => self.message(&format!(
+                        "Typed {characters} character(s) from the clipboard into Android."
+                    )),
+                    Err(error) => self.fail(&error.sentence()),
+                }
+            }
+            Err(why) => self.fail(&why),
+        }
     }
 
     /// APKs dropped on the window. Explorer hands over whatever was dragged, so a file that is not

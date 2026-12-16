@@ -91,6 +91,7 @@ pub struct Dock {
 
     pub heading_updates: u32,
     pub txt_updates_note: u32,
+    pub txt_clipboard: u32,
     pub txt_installed: u32,
     pub txt_offered: u32,
     pub btn_check_engine: u32,
@@ -326,9 +327,18 @@ impl Dock {
             line(updates_page, "Updates", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
         let txt_updates_note = line(
             updates_page,
-            "The engine is the emulator folder, and adb is how apps get in and out of it. This page says what is installed and what the repository offers.",
+            "The engine is the emulator folder. This page says what is installed and what the repository offers.",
             CONTENT_X,
             74,
+            CONTENT_W,
+            18,
+            crate::theme::Style::Quiet,
+        );
+        let txt_clipboard = line(
+            updates_page,
+            "Copy in Windows, click this window and press Ctrl+V: the text is typed into the app in front in Android.",
+            CONTENT_X,
+            96,
             CONTENT_W,
             18,
             crate::theme::Style::Quiet,
@@ -339,7 +349,7 @@ impl Dock {
             line(updates_page, "Offered: reading...", CONTENT_X, 146, 620, 18, crate::theme::Style::Quiet);
         let btn_check_engine = button(
             updates_page,
-            "Get or repair the engine and adb",
+            "Get or repair the engine",
             (CONTENT_X, 186, 220, 34),
             crate::theme::Role::Quiet,
         );
@@ -446,6 +456,7 @@ impl Dock {
             txt_settings_hint,
             heading_updates,
             txt_updates_note,
+            txt_clipboard,
             txt_installed,
             txt_offered,
             btn_check_engine,
