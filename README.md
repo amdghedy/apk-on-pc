@@ -7,6 +7,14 @@ rights, and nothing else has to be present on the machine.
 The name and version live in one file, `branding.ps1`. Change it there and the window, the
 title bar and the log file name change with it.
 
+![The apps screen: a design proposal, not a screenshot](docs/apps-screen.png)
+
+*Interface design, not a screenshot.* The window has not been opened on Windows yet, so no real
+capture exists. The drawing also shows the apps as a tile grid, which is the intended look; the
+version in this repository lists them in a table instead. When someone runs it on Windows,
+replace `docs/apps-screen.png` with a real capture and delete this paragraph.
+
+
 ## What it does
 
 - Starts an Android guest in QEMU from a portable folder that sits next to the app.
