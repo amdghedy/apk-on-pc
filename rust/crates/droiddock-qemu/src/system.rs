@@ -54,6 +54,21 @@ pub trait System {
 
     /// How many processors this machine has, if it can be asked.
     fn host_cores(&self) -> Option<u32>;
+
+    /// A port on this machine that nothing is using, for the guest's control socket. `None` when
+    /// one cannot be found, in which case the guest is started without a socket and the window
+    /// says nothing about resets rather than guessing.
+    fn free_port(&self) -> Option<u16>;
+
+    /// Connect to the control socket the guest was told to listen on.
+    fn open_monitor(&self, port: u16) -> Option<Box<dyn Monitor>>;
+}
+
+/// A connection to the guest's control socket.
+pub trait Monitor {
+    /// Read whatever is waiting. Never waits for something that will not come: the window asks
+    /// this every few seconds and has to stay responsive.
+    fn drain(&mut self) -> crate::qmp::Report;
 }
 
 /// The folder to start a program in.
@@ -227,6 +242,25 @@ impl System for RealSystem {
 
     fn host_cores(&self) -> Option<u32> {
         std::thread::available_parallelism().ok().map(|count| count.get() as u32)
+    }
+
+    fn free_port(&self) -> Option<u16> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let port = listener.local_addr().ok()?.port();
+        drop(listener);
+        Some(port)
+    }
+
+    fn open_monitor(&self, port: u16) -> Option<Box<dyn Monitor>> {
+        crate::qmp::QmpMonitor::open(port, std::time::Duration::from_millis(400))
+            .ok()
+            .map(|monitor| Box::new(monitor) as Box<dyn Monitor>)
+    }
+}
+
+impl Monitor for crate::qmp::QmpMonitor {
+    fn drain(&mut self) -> crate::qmp::Report {
+        crate::qmp::QmpMonitor::drain(self)
     }
 }
 

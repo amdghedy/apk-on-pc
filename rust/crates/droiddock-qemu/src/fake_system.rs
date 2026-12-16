@@ -1,6 +1,6 @@
 //! A machine that is not a machine: a scripted filesystem and process table for the tests.
 
-use crate::system::System;
+use crate::system::{Monitor, System};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -39,11 +39,23 @@ pub struct FakeSystem {
     /// What this machine claims about its memory and its processors. `None` means it says nothing.
     pub host_memory: std::cell::Cell<Option<(u64, u64)>>,
     pub host_cores: std::cell::Cell<Option<u32>>,
+    /// The port handed out for the control socket.
+    pub free_port: std::cell::Cell<Option<u16>>,
+    /// What the control socket will say, one report per look. Shared so the socket the engine
+    /// holds can answer after this machine is only reachable through a clone.
+    pub monitor_reports: std::rc::Rc<RefCell<VecDeque<crate::qmp::Report>>>,
+    /// How many times a control socket was opened, so a test can see it is not opened twice.
+    pub monitor_opens: std::cell::Cell<usize>,
+    /// Whether the control socket refuses to connect at all.
+    pub monitor_refused: std::cell::Cell<bool>,
 }
 
 impl FakeSystem {
     pub fn new() -> Self {
-        Self::default()
+        let machine = Self::default();
+        // A machine that hands out a port for the control socket unless a test says otherwise.
+        machine.free_port.set(Some(4444));
+        machine
     }
 
     /// A file with content, plus the folder entries a directory listing would show.
@@ -88,6 +100,20 @@ impl FakeSystem {
     }
 
     /// Set the fake clock.
+    /// A guest whose control socket reports this many resets, on every look.
+    pub fn with_monitor_resets(self, resets: usize) -> Self {
+        self.monitor_reports
+            .borrow_mut()
+            .push_back(crate::qmp::Report { resets, note: String::from("{\"event\":\"RESET\"}") });
+        self
+    }
+
+    /// A guest with no control socket at all.
+    pub fn without_monitor(self) -> Self {
+        self.monitor_refused.set(true);
+        self
+    }
+
     /// A machine with this much memory: total, then available.
     pub fn with_host_memory(self, total_mb: u64, available_mb: u64) -> Self {
         self.host_memory.set(Some((total_mb, available_mb)));
@@ -134,6 +160,20 @@ impl FakeSystem {
 
     pub fn run_count(&self) -> usize {
         self.runs.borrow().len()
+    }
+}
+
+/// A control socket that says what the test scripted, one report per look.
+struct FakeMonitor {
+    reports: std::rc::Rc<RefCell<VecDeque<crate::qmp::Report>>>,
+}
+
+impl Monitor for FakeMonitor {
+    fn drain(&mut self) -> crate::qmp::Report {
+        self.reports
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| crate::qmp::Report { resets: 0, note: String::new() })
     }
 }
 
@@ -249,6 +289,16 @@ impl System for FakeSystem {
     fn host_cores(&self) -> Option<u32> {
         self.host_cores.get()
     }
+    fn free_port(&self) -> Option<u16> {
+        self.free_port.get()
+    }
+    fn open_monitor(&self, _port: u16) -> Option<Box<dyn Monitor>> {
+        if self.monitor_refused.get() {
+            return None;
+        }
+        self.monitor_opens.set(self.monitor_opens.get() + 1);
+        Some(Box::new(FakeMonitor { reports: self.monitor_reports.clone() }))
+    }
 }
 
 /// So a test can hand the engine a machine and still read its records afterwards.
@@ -310,5 +360,11 @@ impl System for std::rc::Rc<FakeSystem> {
     }
     fn host_cores(&self) -> Option<u32> {
         (**self).host_cores()
+    }
+    fn free_port(&self) -> Option<u16> {
+        (**self).free_port()
+    }
+    fn open_monitor(&self, port: u16) -> Option<Box<dyn Monitor>> {
+        (**self).open_monitor(port)
     }
 }

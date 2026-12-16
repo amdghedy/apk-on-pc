@@ -108,6 +108,17 @@ fn the_argument_list_is_the_one_the_engine_script_used() {
     // QEMU's own words go to files, so a guest that dies at once can say why.
     assert_eq!(spawned.err, PathBuf::from("/dd/engine/qemu-err.log"));
     assert_eq!(spawned.out, PathBuf::from("/dd/engine/qemu-out.log"));
+    // The control socket: the only way to know the guest reset, and the way save state will ask
+    // it to write itself out.
+    assert!(
+        args.contains("-qmp tcp:127.0.0.1:4444,server=on,wait=off"),
+        "missing the control socket in {args}"
+    );
+    assert_eq!(
+        machine.read_text(&PathBuf::from("/dd/engine/qmp-port.txt")).as_deref(),
+        Some("4444\n"),
+        "the port has to outlive this process, so a reopened window can find a running guest"
+    );
 }
 
 #[test]

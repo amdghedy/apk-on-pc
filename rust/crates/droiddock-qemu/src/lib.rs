@@ -10,6 +10,7 @@
 
 pub mod fake_system;
 pub mod link;
+pub mod qmp;
 pub mod system;
 
 use droiddock_core::engine::{
@@ -18,7 +19,7 @@ use droiddock_core::engine::{
 };
 use droiddock_core::{Config, EnginePaths, Message};
 use std::path::{Path, PathBuf};
-use system::{RealSystem, System};
+use system::{Monitor, RealSystem, System};
 
 /// How long to wait before deciding a guest that will not stay up has already died.
 const STARTUP_GRACE_MS: u64 = 4000;
@@ -43,6 +44,14 @@ pub struct QemuEngine {
     /// When this guest process was first seen alive, so a guest that never answers can be named
     /// as such instead of looking like a slow one forever.
     watching: std::cell::Cell<Option<(u32, std::time::Instant)>>,
+    /// The guest's control socket, opened once and kept, because a reset that happened between two
+    /// looks is still a reset.
+    monitor: std::cell::RefCell<Option<Box<dyn Monitor>>>,
+    /// The port the guest was told to listen on, kept here and in a file so a window that is
+    /// reopened can find a guest that is already running.
+    qmp_port: std::cell::Cell<Option<u16>>,
+    /// How many times this guest has reset, as the socket reported it.
+    resets: std::cell::Cell<usize>,
 }
 
 /// How long a guest may run without answering adb before it is called unreachable.
@@ -55,7 +64,15 @@ impl QemuEngine {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| paths.home().to_path_buf());
-        Self { paths, system, root, watching: std::cell::Cell::new(None) }
+        Self {
+            paths,
+            system,
+            root,
+            watching: std::cell::Cell::new(None),
+            monitor: std::cell::RefCell::new(None),
+            qmp_port: std::cell::Cell::new(None),
+            resets: std::cell::Cell::new(0),
+        }
     }
 
     /// The shipping backend for a product folder, on the real machine.
@@ -121,6 +138,11 @@ impl QemuEngine {
 
     fn pid_path(&self) -> PathBuf {
         self.paths.home().join("guest.pid")
+    }
+
+    /// Where the control socket's port is written, so it outlives this process.
+    fn qmp_port_path(&self) -> PathBuf {
+        self.paths.home().join("qmp-port.txt")
     }
 
     fn serial_path(&self) -> PathBuf {
@@ -262,20 +284,33 @@ impl QemuEngine {
         }
     }
 
-    /// How many times the guest has started over, read from its own serial output.
+    /// Listen to the guest's control socket, opening it if this is the first look.
     ///
-    /// QEMU appends to the serial file for the life of the process, so a guest that resets writes
-    /// its opening lines again. Comparing the first two hundred characters against the rest of the
-    /// file needs no knowledge of what the image prints, and a reboot loop is exactly what a guest
-    /// short of memory does.
-    fn restarts(&self) -> usize {
-        let Some(text) = self.system.read_text(&self.serial_path()) else { return 0 };
-        let text = text.trim_start();
-        let marker: String = text.chars().take(200).collect();
-        if marker.chars().count() < 200 {
-            return 0;
+    /// The socket is kept open between looks on purpose: a guest that resets while the window is
+    /// not looking still sends its RESET event, and a connection per poll would drop it.
+    fn watch(&self) {
+        if self.monitor.borrow().is_none() {
+            let port = self.qmp_port.get().or_else(|| {
+                self.system
+                    .read_text(&self.qmp_port_path())
+                    .and_then(|text| text.trim().parse::<u16>().ok())
+            });
+            if let Some(port) = port {
+                if let Some(opened) = self.system.open_monitor(port) {
+                    self.qmp_port.set(Some(port));
+                    self.monitor.replace(Some(opened));
+                }
+            }
         }
-        text.matches(&marker).count().saturating_sub(1)
+        let report = self.monitor.borrow_mut().as_mut().map(|monitor| monitor.drain());
+        if let Some(report) = report {
+            self.resets.set(self.resets.get().max(report.resets));
+        }
+    }
+
+    /// How many times the guest has reset since it was started.
+    fn resets(&self) -> usize {
+        self.resets.get()
     }
 
     fn guest_pid(&self) -> Option<u32> {
@@ -305,10 +340,10 @@ impl QemuEngine {
     }
 
     /// The argument list, exactly as the engine script has been passing it.
-    fn guest_args(&self, iso: &Path) -> Vec<String> {
+    fn guest_args(&self, iso: &Path, qmp_port: Option<u16>) -> Vec<String> {
         let config = self.config();
         let serial = self.serial_path();
-        [
+        let mut args: Vec<String> = [
             ("-name", "Run APKPC guest".to_string()),
             ("-machine", "q35".to_string()),
             ("-cpu", "max".to_string()),
@@ -337,7 +372,14 @@ impl QemuEngine {
         ]
         .into_iter()
         .flat_map(|(flag, value)| [flag.to_string(), value])
-        .collect()
+        .collect();
+        // The control socket: the only way to know the guest reset, and the only way to ask it to
+        // save its state later. A guest started without one still runs; it just cannot be asked.
+        if let Some(port) = qmp_port {
+            args.push(String::from("-qmp"));
+            args.push(format!("tcp:127.0.0.1:{port},server=on,wait=off"));
+        }
+        args
     }
 
     fn out_path(&self) -> PathBuf {
@@ -583,6 +625,9 @@ impl Engine for QemuEngine {
 
     fn status(&self) -> GuestStatus {
         let Some(pid) = self.guest_pid() else {
+            // Nothing is running, so nothing is listened to.
+            self.monitor.replace(None);
+            self.resets.set(0);
             return GuestStatus {
                 state: GuestState::NotRunning,
                 detail: Message::new("Android is not running."),
@@ -607,7 +652,8 @@ impl Engine for QemuEngine {
                 GuestStatus { state: GuestState::Running, detail: Message::new(&detail) }
             }
             Some(false) => {
-                let restarts = self.restarts();
+                self.watch();
+                let restarts = self.resets();
                 let asked = self.config().memory_mb;
                 if restarts >= 2 {
                     // A guest that has started over twice has not had a slow boot; it has failed
@@ -684,7 +730,8 @@ impl Engine for QemuEngine {
         };
 
         self.system.remove(&self.serial_path());
-        let args = self.guest_args(&iso);
+        let qmp_port = self.system.free_port();
+        let args = self.guest_args(&iso, qmp_port);
         let pid = self
             .system
             .spawn(&self.emulator(), &args, self.paths.home(), &self.out_path(), &self.err_path())
@@ -696,6 +743,15 @@ impl Engine for QemuEngine {
                     "The guest started but its process id could not be written: {why}"
                 ))
             })?;
+        self.qmp_port.set(qmp_port);
+        self.resets.set(0);
+        self.monitor.replace(None);
+        match qmp_port {
+            Some(port) => {
+                let _ = self.system.write_text(&self.qmp_port_path(), &format!("{port}\n"));
+            }
+            None => self.system.remove(&self.qmp_port_path()),
+        }
 
         self.system.sleep_ms(STARTUP_GRACE_MS);
         if !self.system.is_alive(pid) {
@@ -722,6 +778,10 @@ impl Engine for QemuEngine {
     }
 
     fn stop(&self) -> Result<(), EngineError> {
+        self.monitor.replace(None);
+        self.resets.set(0);
+        self.qmp_port.set(None);
+        self.system.remove(&self.qmp_port_path());
         let Some(pid) = self.guest_pid() else {
             self.system.remove(&self.pid_path());
             return Ok(());

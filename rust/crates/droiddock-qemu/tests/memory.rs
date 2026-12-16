@@ -108,19 +108,13 @@ fn a_guest_that_starts_over_twice_is_not_called_a_slow_boot() {
     let machine = Rc::new(
         machine(1024)
             .with_host_memory(1982, 1500)
+            .with_monitor_resets(2)
             .at_millis(1_000_000)
             .answer_run(Ok((0, "connected".to_string())))
             .answer_run(Ok((0, "offline".to_string()))),
     );
     let engine = engine_with(&machine);
     engine.boot().expect("it should boot");
-
-    // The guest's own serial output, three times over: two restarts.
-    let marker = format!("{}\\n", "A".repeat(200));
-    machine
-        .files
-        .borrow_mut()
-        .insert(std::path::PathBuf::from("/dd/engine/serial.log"), marker.repeat(3));
 
     machine.clock.set(1_060_000);
     let status = engine.status();
@@ -134,6 +128,7 @@ fn one_restart_is_reported_as_a_restart_and_not_as_a_failure_yet() {
     let machine = Rc::new(
         machine(1024)
             .with_host_memory(1982, 1500)
+            .with_monitor_resets(1)
             .at_millis(1_000_000)
             .answer_run(Ok((0, "connected".to_string())))
             .answer_run(Ok((0, "offline".to_string()))),
@@ -141,14 +136,44 @@ fn one_restart_is_reported_as_a_restart_and_not_as_a_failure_yet() {
     let engine = engine_with(&machine);
     engine.boot().expect("it should boot");
 
-    let marker = format!("{}\\n", "A".repeat(200));
-    machine
-        .files
-        .borrow_mut()
-        .insert(std::path::PathBuf::from("/dd/engine/serial.log"), marker.repeat(2));
-
     machine.clock.set(1_060_000);
     let status = engine.status();
     assert_eq!(status.state, GuestState::Starting);
     assert!(status.detail.as_str().contains("started over once"), "{}", status.detail.as_str());
+}
+
+#[test]
+fn the_control_socket_is_opened_once_and_kept() {
+    // A connection per look would drop every reset that happened in between.
+    let machine = Rc::new(
+        machine(1024)
+            .with_host_memory(1982, 1500)
+            .at_millis(1_000_000)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((0, "offline".to_string()))),
+    );
+    let engine = engine_with(&machine);
+    engine.boot().expect("it should boot");
+    for _ in 0..3 {
+        let _ = engine.status();
+    }
+    assert_eq!(machine.monitor_opens.get(), 1, "one socket, kept open");
+}
+
+#[test]
+fn a_guest_with_no_control_socket_is_not_judged_about_resets() {
+    let machine = Rc::new(
+        machine(1024)
+            .with_host_memory(1982, 1500)
+            .without_monitor()
+            .at_millis(1_000_000)
+            .answer_run(Ok((0, "connected".to_string())))
+            .answer_run(Ok((0, "offline".to_string()))),
+    );
+    let engine = engine_with(&machine);
+    engine.boot().expect("it should boot");
+    machine.clock.set(1_060_000);
+    let status = engine.status();
+    assert_eq!(status.state, GuestState::Starting);
+    assert!(!status.detail.as_str().contains("started over"), "{}", status.detail.as_str());
 }
