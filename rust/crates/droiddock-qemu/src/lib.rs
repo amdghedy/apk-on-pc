@@ -15,11 +15,11 @@ pub mod system;
 
 use droiddock_core::engine::{
     BootReport, Capabilities, Engine, EngineError, EngineKind, EngineReport, GuestState,
-    GuestStatus, InstallReport, ItemState, PreflightItem, StreamPlan,
+    GuestStatus, InstallReport, ItemState, PreflightItem, SaveReport, StreamPlan,
 };
 use droiddock_core::{Config, EnginePaths, Message};
 use std::path::{Path, PathBuf};
-use system::{Monitor, RealSystem, System};
+use system::{Direction, Monitor, RealSystem, System};
 
 /// How long to wait before deciding a guest that will not stay up has already died.
 const STARTUP_GRACE_MS: u64 = 4000;
@@ -56,6 +56,11 @@ pub struct QemuEngine {
 
 /// How long a guest may run without answering adb before it is called unreachable.
 const UNREACHABLE_AFTER_SECS: u64 = 600;
+
+/// How long the guest gets to connect for a state transfer before the transfer is called failed.
+/// A guest that is being resumed connects at once; one that is being saved connects as soon as it
+/// is told to, so a long wait here means something is wrong rather than something is slow.
+const STATE_CONNECT_SECS: u64 = 60;
 
 impl QemuEngine {
     pub fn new(paths: EnginePaths, system: Box<dyn System>) -> Self {
@@ -143,6 +148,15 @@ impl QemuEngine {
     /// Where the control socket's port is written, so it outlives this process.
     fn qmp_port_path(&self) -> PathBuf {
         self.paths.home().join("qmp-port.txt")
+    }
+
+    /// Where a saved guest state lives.
+    fn state_path(&self) -> PathBuf {
+        self.paths.home().join("state.bin")
+    }
+
+    fn state_bytes(&self) -> u64 {
+        self.system.file_size(&self.state_path()).unwrap_or(0)
     }
 
     fn serial_path(&self) -> PathBuf {
@@ -598,6 +612,97 @@ impl QemuEngine {
             .filter(|item| item.state == ItemState::Missing)
             .collect()
     }
+    fn start_guest(&self, iso: &Path, resume: bool) -> Result<(), EngineError> {
+        self.system.remove(&self.serial_path());
+        let qmp_port = self.system.free_port();
+        let mut args = self.guest_args(iso, qmp_port);
+        let mut moving: Option<Box<dyn system::Pending>> = None;
+        if resume {
+            let Some(port) = self.system.free_port() else {
+                return Err(EngineError::refused(
+                    "No free port could be found for the saved state, so it was not resumed.",
+                ));
+            };
+            // The listener has to exist before QEMU starts, because QEMU connects to it at once.
+            let offered = self.system.move_state(
+                &self.state_path(),
+                port,
+                Direction::OutOfFile,
+                std::time::Duration::from_secs(STATE_CONNECT_SECS),
+            ).map_err(|why| {
+                EngineError::refused(format!(
+                    "The saved state could not be offered to Android: {why}"
+                ))
+            })?;
+            args.push(String::from("-incoming"));
+            args.push(format!("tcp:127.0.0.1:{port}"));
+            moving = Some(offered);
+        }
+
+        let pid = self
+            .system
+            .spawn(&self.emulator(), &args, self.paths.home(), &self.out_path(), &self.err_path())
+            .map_err(|why| EngineError::refused(format!("Windows would not start QEMU: {why}")))?;
+        self.system
+            .write_text(&self.pid_path(), &format!("{pid}\n"))
+            .map_err(|why| {
+                EngineError::refused(format!(
+                    "The guest started but its process id could not be written: {why}"
+                ))
+            })?;
+        self.qmp_port.set(qmp_port);
+        self.resets.set(0);
+        self.monitor.replace(None);
+        match qmp_port {
+            Some(port) => {
+                let _ = self.system.write_text(&self.qmp_port_path(), &format!("{port}\n"));
+            }
+            None => self.system.remove(&self.qmp_port_path()),
+        }
+
+        self.system.sleep_ms(STARTUP_GRACE_MS);
+        if !self.system.is_alive(pid) {
+            let tail = self.startup_words();
+            self.system.remove(&self.pid_path());
+            let said = if tail.is_empty() {
+                "QEMU stopped straight away and said nothing. Its output files are in the engine folder.".to_string()
+            } else {
+                format!("QEMU stopped straight away. What it said: {tail}")
+            };
+            return Err(EngineError::refused(said));
+        }
+
+        // The guest only comes up once it has the whole state, so the transfer is part of starting
+        // it. A transfer that does not finish is a guest that is waiting forever.
+        if let Some(mut moving) = moving {
+            if let Err(why) = moving.wait() {
+                let _ = self.system.kill(pid);
+                self.system.remove(&self.pid_path());
+                return Err(EngineError::refused(format!(
+                    "Android did not take the saved state: {why}."
+                )));
+            }
+        }
+
+        let _ = self.system.write_text(
+            &self.boot_start_path(),
+            &format!("{pid} {}\n", self.system.now_millis()),
+        );
+        Ok(())
+    }
+
+    fn tell_guest(&self, json: &str) -> Result<String, String> {
+        let mut held = self.monitor.borrow_mut();
+        match held.as_mut() {
+            Some(monitor) => monitor.command(json),
+            None => Err(String::from("the control socket is not open")),
+        }
+    }
+
+    fn let_guest_go(&self) {
+        let _ = self.tell_guest("{\"execute\":\"cont\"}");
+    }
+
 }
 
 impl Engine for QemuEngine {
@@ -706,6 +811,10 @@ impl Engine for QemuEngine {
         }
     }
 
+    /// Start the guest, resuming a saved state when there is one.
+    ///
+    /// A resume that quietly does not resume is worse than no resume at all, so a failed resume
+    /// deletes the state and boots from the image in the same breath, and says both things.
     fn boot(&self) -> Result<BootReport, EngineError> {
         if let Some(pid) = self.guest_pid() {
             return Ok(BootReport {
@@ -729,53 +838,130 @@ impl Engine for QemuEngine {
             return Err(EngineError::refused("No Android image (.iso) was found."));
         };
 
-        self.system.remove(&self.serial_path());
-        let qmp_port = self.system.free_port();
-        let args = self.guest_args(&iso, qmp_port);
-        let pid = self
-            .system
-            .spawn(&self.emulator(), &args, self.paths.home(), &self.out_path(), &self.err_path())
-            .map_err(|why| EngineError::refused(format!("Windows would not start QEMU: {why}")))?;
-        self.system
-            .write_text(&self.pid_path(), &format!("{pid}\n"))
-            .map_err(|why| {
-                EngineError::refused(format!(
-                    "The guest started but its process id could not be written: {why}"
-                ))
-            })?;
-        self.qmp_port.set(qmp_port);
-        self.resets.set(0);
-        self.monitor.replace(None);
-        match qmp_port {
-            Some(port) => {
-                let _ = self.system.write_text(&self.qmp_port_path(), &format!("{port}\n"));
+        if self.state_bytes() > 0 {
+            match self.start_guest(&iso, true) {
+                Ok(()) => {
+                    return Ok(BootReport {
+                        detail: Message::new(&format!(
+                            "Android is resuming from the state saved earlier ({} MB), so it should be usable in seconds rather than minutes.",
+                            self.state_bytes() / 1_000_000
+                        )),
+                    });
+                }
+                Err(why) => {
+                    self.system.remove(&self.state_path());
+                    self.start_guest(&iso, false)?;
+                    return Ok(BootReport {
+                        detail: Message::new(&format!(
+                            "{} The saved state was deleted, so Android is starting from the image instead, and the first boot takes several minutes.",
+                            why.sentence()
+                        )),
+                    });
+                }
             }
-            None => self.system.remove(&self.qmp_port_path()),
         }
 
-        self.system.sleep_ms(STARTUP_GRACE_MS);
-        if !self.system.is_alive(pid) {
-            let tail = self.startup_words();
-            self.system.remove(&self.pid_path());
-            let said = if tail.is_empty() {
-                "QEMU stopped straight away and said nothing. Its output files are in the engine folder.".to_string()
-            } else {
-                format!("QEMU stopped straight away. What it said: {tail}")
-            };
-            return Err(EngineError::refused(said));
-        }
-
-        let _ = self.system.write_text(
-            &self.boot_start_path(),
-            &format!("{pid} {}\n", self.system.now_millis()),
-        );
-
+        self.start_guest(&iso, false)?;
         Ok(BootReport {
             detail: Message::new(
                 "Android is starting. The first boot takes several minutes. The seconds it takes are written to RunAPKPC-boot-times.log beside the exe.",
             ),
         })
     }
+
+    /// Spawn QEMU once, with or without a state waiting for it, and make sure it stayed up.
+
+    /// Save the running guest's state, or say why it could not be saved.
+    ///
+    /// Nothing here is called saved until the bytes are on the disk: the guest is held still, the
+    /// socket is opened before the guest is told about it, and the file is only kept when QEMU
+    /// itself says the migration completed. Any failure deletes the file and lets the guest carry
+    /// on running, because a half-written state that a later Start would try to load is worse than
+    /// no state at all.
+    fn save_state(&self) -> Result<SaveReport, EngineError> {
+        if self.guest_pid().is_none() {
+            return Err(EngineError::refused(
+                "Android is not running, so there is no state to save.",
+            ));
+        }
+        self.watch();
+        if self.monitor.borrow().is_none() {
+            return Err(EngineError::refused(
+                "Android's control socket is not open, so its state cannot be saved. That happens when the guest was started before this version of the app.",
+            ));
+        }
+        let Some(port) = self.system.free_port() else {
+            return Err(EngineError::refused(
+                "No free port could be found, so Android's state was not saved.",
+            ));
+        };
+
+        // Hold the guest still, so the state is one moment rather than a moving picture.
+        if let Err(why) = self.tell_guest("{\"execute\":\"stop\"}") {
+            return Err(EngineError::refused(format!(
+                "Android would not be held still to save its state: {why}"
+            )));
+        }
+
+        let mut moving = match self.system.move_state(
+            &self.state_path(),
+            port,
+            Direction::IntoFile,
+            std::time::Duration::from_secs(STATE_CONNECT_SECS),
+        ) {
+            Ok(moving) => moving,
+            Err(why) => {
+                self.let_guest_go();
+                return Err(EngineError::refused(format!(
+                    "Android's state was not saved: {why}"
+                )));
+            }
+        };
+
+        let migrate = format!(
+            "{{\"execute\":\"migrate\",\"arguments\":{{\"uri\":\"tcp:127.0.0.1:{port}\"}}}}"
+        );
+        if let Err(why) = self.tell_guest(&migrate) {
+            self.system.remove(&self.state_path());
+            self.let_guest_go();
+            return Err(EngineError::refused(format!(
+                "Android would not write its state out: {why}"
+            )));
+        }
+
+        let bytes = match moving.wait() {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                self.system.remove(&self.state_path());
+                self.let_guest_go();
+                return Err(EngineError::refused(format!(
+                    "Android's state was not saved: {why}"
+                )));
+            }
+        };
+
+        let finished = self
+            .tell_guest("{\"execute\":\"query-migrate\"}")
+            .unwrap_or_default();
+        if !finished.contains("completed") || bytes == 0 {
+            self.system.remove(&self.state_path());
+            self.let_guest_go();
+            return Err(EngineError::refused(
+                "Android's state was not saved: QEMU did not say the state had been written.",
+            ));
+        }
+
+        Ok(SaveReport {
+            detail: Message::new(&format!(
+                "Android's state was saved ({:.0} MB). The next Start resumes it instead of booting.",
+                bytes as f64 / 1_000_000.0
+            )),
+            bytes,
+        })
+    }
+
+
+    /// After a save that did not work, the guest was held still. Let it go.
 
     fn stop(&self) -> Result<(), EngineError> {
         self.monitor.replace(None);

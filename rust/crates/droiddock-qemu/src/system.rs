@@ -62,6 +62,19 @@ pub trait System {
 
     /// Connect to the control socket the guest was told to listen on.
     fn open_monitor(&self, port: u16) -> Option<Box<dyn Monitor>>;
+
+    /// Start moving the guest's state over a loopback socket on `port`.
+    ///
+    /// The listener is bound before this returns, so the guest can be told the port immediately
+    /// and cannot connect before anything is listening. The transfer itself runs on its own
+    /// thread: a state is gigabytes and must not be moved on the window's thread.
+    fn move_state(
+        &self,
+        path: &Path,
+        port: u16,
+        direction: Direction,
+        limit: std::time::Duration,
+    ) -> Result<Box<dyn Pending>, String>;
 }
 
 /// A connection to the guest's control socket.
@@ -69,6 +82,24 @@ pub trait Monitor {
     /// Read whatever is waiting. Never waits for something that will not come: the window asks
     /// this every few seconds and has to stay responsive.
     fn drain(&mut self) -> crate::qmp::Report;
+
+    /// Send one command and hand back its reply line.
+    fn command(&mut self, json: &str) -> Result<String, String>;
+}
+
+/// Which way the guest's state is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// The guest is sending its state and it lands in the file.
+    IntoFile,
+    /// The file is handed to a guest that is waiting for it.
+    OutOfFile,
+}
+
+/// A state transfer running on its own thread.
+pub trait Pending {
+    /// Wait for it to finish, and say how many bytes moved.
+    fn wait(&mut self) -> Result<u64, String>;
 }
 
 /// The folder to start a program in.
@@ -256,11 +287,82 @@ impl System for RealSystem {
             .ok()
             .map(|monitor| Box::new(monitor) as Box<dyn Monitor>)
     }
+
+    fn move_state(
+        &self,
+        path: &Path,
+        port: u16,
+        direction: Direction,
+        limit: std::time::Duration,
+    ) -> Result<Box<dyn Pending>, String> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|error| {
+            format!("the state socket could not be opened on port {port}: {error}")
+        })?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| format!("the state socket would not go quiet: {error}"))?;
+        let path = path.to_path_buf();
+        let handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + limit;
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() >= deadline {
+                            return Err(String::from("the guest never connected to the state socket"));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    Err(error) => return Err(format!("the state socket failed: {error}")),
+                }
+            };
+            let _ = socket.set_nonblocking(false);
+            match direction {
+                Direction::IntoFile => {
+                    let mut file = std::fs::File::create(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    let moved = std::io::copy(&mut socket, &mut file)
+                        .map_err(|error| format!("the state could not be written: {error}"))?;
+                    // A state that is not on the disk is not saved, so this is part of saving.
+                    file.sync_all()
+                        .map_err(|error| format!("the state could not be flushed to the disk: {error}"))?;
+                    Ok(moved)
+                }
+                Direction::OutOfFile => {
+                    let mut file = std::fs::File::open(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    std::io::copy(&mut file, &mut socket)
+                        .map_err(|error| format!("the state could not be handed to the guest: {error}"))
+                }
+            }
+        });
+        Ok(Box::new(Transfer { handle: Some(handle) }))
+    }
 }
 
 impl Monitor for crate::qmp::QmpMonitor {
     fn drain(&mut self) -> crate::qmp::Report {
         crate::qmp::QmpMonitor::drain(self)
+    }
+
+    fn command(&mut self, json: &str) -> Result<String, String> {
+        crate::qmp::QmpMonitor::command(self, json)
+    }
+}
+
+/// One transfer, and the thread doing it.
+struct Transfer {
+    handle: Option<std::thread::JoinHandle<Result<u64, String>>>,
+}
+
+impl Pending for Transfer {
+    fn wait(&mut self) -> Result<u64, String> {
+        match self.handle.take() {
+            Some(handle) => handle
+                .join()
+                .unwrap_or_else(|_| Err(String::from("the state transfer stopped unexpectedly"))),
+            None => Err(String::from("the state transfer was already waited for")),
+        }
     }
 }
 

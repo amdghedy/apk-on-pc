@@ -289,9 +289,17 @@ impl Dock {
     fn toggle_guest(&self) {
         let running = self.engine.status().state != GuestState::NotRunning;
         if running {
+            // Stop is also where the state is saved. The guest is being put down anyway, and a
+            // saved state is what makes the next Start seconds instead of minutes, which matters
+            // most on a machine with no acceleration. Nothing is added to the window for it: the
+            // sentence says what happened.
+            let saved = match self.engine.save_state() {
+                Ok(report) => report.detail.as_str().to_string(),
+                Err(error) => error.sentence(),
+            };
             match self.engine.stop() {
-                Ok(()) => self.message("Android stopped"),
-                Err(error) => self.fail(&error.sentence()),
+                Ok(()) => self.message(&format!("Android stopped. {saved}")),
+                Err(error) => self.fail(&format!("{saved} {}", error.sentence())),
             }
         } else {
             match self.engine.boot() {

@@ -29,6 +29,8 @@ pub struct FakeSystem {
     pub kills: RefCell<Vec<u32>>,
     /// When set, a started program is not left running: it dies before the grace period ends.
     pub dies_on_spawn: std::cell::Cell<bool>,
+    /// A guest that dies on the next start only, so a failed resume can be followed by a cold boot.
+    pub dies_on_next_spawn: std::cell::Cell<bool>,
     /// Files a program writes as soon as it starts, such as the guest's serial log.
     pub on_spawn: RefCell<Vec<(PathBuf, String)>>,
     /// Folders that stand in for PATH.
@@ -41,9 +43,13 @@ pub struct FakeSystem {
     pub host_cores: std::cell::Cell<Option<u32>>,
     /// The port handed out for the control socket.
     pub free_port: std::cell::Cell<Option<u16>>,
-    /// What the control socket will say, one report per look. Shared so the socket the engine
-    /// holds can answer after this machine is only reachable through a clone.
-    pub monitor_reports: std::rc::Rc<RefCell<VecDeque<crate::qmp::Report>>>,
+    /// What the control socket will say and what it is told. Shared so the socket the engine holds
+    /// can answer after this machine is only reachable through a clone.
+    pub monitor_script: std::rc::Rc<RefCell<MonitorScript>>,
+    /// What moving the guest's state comes to.
+    pub move_state_answer: RefCell<VecDeque<Result<u64, String>>>,
+    /// Every state transfer asked for, as (direction, path, port).
+    pub state_moves: RefCell<Vec<(crate::system::Direction, PathBuf, u16)>>,
     /// How many times a control socket was opened, so a test can see it is not opened twice.
     pub monitor_opens: std::cell::Cell<usize>,
     /// Whether the control socket refuses to connect at all.
@@ -102,9 +108,27 @@ impl FakeSystem {
     /// Set the fake clock.
     /// A guest whose control socket reports this many resets, on every look.
     pub fn with_monitor_resets(self, resets: usize) -> Self {
-        self.monitor_reports
-            .borrow_mut()
-            .push_back(crate::qmp::Report { resets, note: String::from("{\"event\":\"RESET\"}") });
+        self.monitor_script.borrow_mut().reports.push_back(crate::qmp::Report {
+            resets,
+            note: String::from("{\"event\":\"RESET\"}"),
+        });
+        self
+    }
+
+    /// What the control socket answers to every command, in order.
+    pub fn with_monitor_answer(self, answer: &str) -> Self {
+        self.monitor_script.borrow_mut().answers.push_back(answer.to_string());
+        self
+    }
+
+    /// Every command the control socket was sent.
+    pub fn monitor_commands(&self) -> Vec<String> {
+        self.monitor_script.borrow().commands.clone()
+    }
+
+    /// What moving the state comes to.
+    pub fn with_state_move(self, answer: Result<u64, String>) -> Self {
+        self.move_state_answer.borrow_mut().push_back(answer);
         self
     }
 
@@ -131,6 +155,12 @@ impl FakeSystem {
     }
 
     /// A program that starts and is gone by the time anyone looks.
+    /// The next guest started dies at once; the one after it lives.
+    pub fn dies_on_next_spawn(self) -> Self {
+        self.dies_on_next_spawn.set(true);
+        self
+    }
+
     pub fn dies_on_spawn(self) -> Self {
         self.dies_on_spawn.set(true);
         self
@@ -163,17 +193,46 @@ impl FakeSystem {
     }
 }
 
+/// What a scripted control socket says and hears.
+#[derive(Default)]
+pub struct MonitorScript {
+    pub reports: VecDeque<crate::qmp::Report>,
+    pub commands: Vec<String>,
+    pub answers: VecDeque<String>,
+}
+
 /// A control socket that says what the test scripted, one report per look.
 struct FakeMonitor {
-    reports: std::rc::Rc<RefCell<VecDeque<crate::qmp::Report>>>,
+    script: std::rc::Rc<RefCell<MonitorScript>>,
 }
 
 impl Monitor for FakeMonitor {
     fn drain(&mut self) -> crate::qmp::Report {
-        self.reports
+        self.script
             .borrow_mut()
+            .reports
             .pop_front()
             .unwrap_or_else(|| crate::qmp::Report { resets: 0, note: String::new() })
+    }
+
+    fn command(&mut self, json: &str) -> Result<String, String> {
+        let mut script = self.script.borrow_mut();
+        script.commands.push(json.to_string());
+        Ok(script
+            .answers
+            .pop_front()
+            .unwrap_or_else(|| String::from("{\"return\":{}}")))
+    }
+}
+
+/// A state transfer that finished before it started.
+struct FakePending {
+    answer: Option<Result<u64, String>>,
+}
+
+impl crate::system::Pending for FakePending {
+    fn wait(&mut self) -> Result<u64, String> {
+        self.answer.take().unwrap_or(Ok(0))
     }
 }
 
@@ -253,7 +312,8 @@ impl System for FakeSystem {
         };
         // A process that was just started is running until something says otherwise.
         if let Ok(pid) = &answer {
-            if !self.dies_on_spawn.get() {
+            let once = self.dies_on_next_spawn.replace(false);
+            if !self.dies_on_spawn.get() && !once {
                 self.alive.borrow_mut().insert(*pid);
             }
         }
@@ -297,7 +357,32 @@ impl System for FakeSystem {
             return None;
         }
         self.monitor_opens.set(self.monitor_opens.get() + 1);
-        Some(Box::new(FakeMonitor { reports: self.monitor_reports.clone() }))
+        Some(Box::new(FakeMonitor { script: self.monitor_script.clone() }))
+    }
+
+    fn move_state(
+        &self,
+        path: &Path,
+        port: u16,
+        direction: crate::system::Direction,
+        _limit: std::time::Duration,
+    ) -> Result<Box<dyn crate::system::Pending>, String> {
+        self.state_moves.borrow_mut().push((direction, path.to_path_buf(), port));
+        let answer = self
+            .move_state_answer
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or(Ok(1024));
+        match &answer {
+            Ok(bytes) => {
+                // A transfer that worked leaves the bytes where they belong.
+                if direction == crate::system::Direction::IntoFile {
+                    self.files.borrow_mut().insert(path.to_path_buf(), String::from("<state>"));
+                }
+                Ok(Box::new(FakePending { answer: Some(Ok(*bytes)) }))
+            }
+            Err(why) => Ok(Box::new(FakePending { answer: Some(Err(why.clone())) })),
+        }
     }
 }
 
@@ -366,5 +451,14 @@ impl System for std::rc::Rc<FakeSystem> {
     }
     fn open_monitor(&self, port: u16) -> Option<Box<dyn Monitor>> {
         (**self).open_monitor(port)
+    }
+    fn move_state(
+        &self,
+        path: &Path,
+        port: u16,
+        direction: crate::system::Direction,
+        limit: std::time::Duration,
+    ) -> Result<Box<dyn crate::system::Pending>, String> {
+        (**self).move_state(path, port, direction, limit)
     }
 }

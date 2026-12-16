@@ -157,6 +157,14 @@ pub trait Engine {
     /// Where this backend keeps its files, so the window can show a folder.
     fn paths(&self) -> &EnginePaths;
 
+    /// Save the running guest's state, so the next start can resume instead of booting. A backend
+    /// that cannot says so; one that can only promises it after the state is on disk.
+    fn save_state(&self) -> Result<SaveReport, EngineError> {
+        Err(EngineError::refused(
+            "This backend cannot save the state of the guest.",
+        ))
+    }
+
     /// A settings file to write the first time the window opens, if this backend has an opinion
     /// about this machine. The default is no opinion, which is right for a backend that needs
     /// nothing tuned. It exists so a first run can start from numbers this machine can actually
@@ -164,6 +172,14 @@ pub trait Engine {
     fn starter_settings(&self) -> Option<String> {
         None
     }
+}
+
+/// What a saved state came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveReport {
+    pub detail: Message,
+    /// How many bytes of state were written.
+    pub bytes: u64,
 }
 
 /// Everything needed to open one app's frames, and nothing that ties the window to a backend.
