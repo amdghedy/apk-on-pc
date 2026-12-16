@@ -46,6 +46,31 @@ by someone who has not read any of the projects above, working from this reposit
 The tests are the specification: 61 checks that describe the behaviour without describing any
 other implementation.
 
+## The rewrite
+
+The window and its logic were rewritten from scratch after the clean-room rule was set:
+`app/Core.ps1`, `app/Main.ps1` and `app/MainWindow.xaml` are new files. The previous
+implementation was deleted, not edited into shape and not left beside the new one. The public
+function names and the window's behaviour are the same because the tests are the contract: all
+61 checks were kept and re-run against the new code, and the folder layout did not change
+(`engine-parts` beside the launcher).
+
+What was consulted for the rewrite, and nothing else: Microsoft's PowerShell, WPF, .NET
+Framework and `Expand-Archive` documentation; QEMU's own manual for the command line; the
+published Android binary XML, zip and PE layouts. No launcher's source was opened.
+
+The honest limit, stated plainly: this is a documentation-only rewrite, not two separated
+teams. The same hands had read `Mubarrat/WinAnd` before the first version existed, so the
+second version cannot claim the ignorance a strict clean room requires. What changed is that
+the code is now new work written against documentation, and the tests that describe its
+behaviour were written before it and are unchanged.
+
+Not rewritten, and why: `engine/` and `engine-recipe/` are the QEMU launcher and the packaging
+script. They were written from QEMU's manual and the PE and zip formats, they contain no Go and
+nothing from any other launcher, and rewriting them would change the engine's command line and
+therefore what the tests exercise. If the same rule should cover them, say so and they get the
+same treatment.
+
 ## What the app does with the emulator, in one sentence
 
 The app starts `qemu-system-x86_64.exe` as a separate program, passes it a command line, and

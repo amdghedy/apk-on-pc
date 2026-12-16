@@ -1,97 +1,78 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="@@NAME@@ @@VERSION@@"
-        Height="640" Width="960" MinHeight="480" MinWidth="780"
-        WindowStartupLocation="CenterScreen"
-        Background="#F4F5F7">
-  <Grid>
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
-      <RowDefinition Height="Auto"/>
-    </Grid.RowDefinitions>
+        Width="1000" Height="660" MinWidth="820" MinHeight="500"
+        WindowStartupLocation="CenterScreen" Background="#F7F8FA">
+  <DockPanel LastChildFill="True">
 
-    <Border Grid.Row="0" Background="#1F2430" Padding="20,16">
-      <Grid>
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
-        <StackPanel Grid.Column="0">
-          <TextBlock x:Name="TxtTitle" Text="@@NAME@@" Foreground="#FFFFFF"
-                     FontSize="24" FontWeight="SemiBold"/>
-          <TextBlock x:Name="TxtTagline" Text="@@TAGLINE@@" Foreground="#B9C0CC"
-                     FontSize="13" Margin="0,4,0,0"/>
+    <Border DockPanel.Dock="Top" Background="#20242E" Padding="18,14">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Right" x:Name="HeadVersion" Text="@@VERSION@@"
+                   Foreground="#78829A" FontSize="12" VerticalAlignment="Top"/>
+        <StackPanel>
+          <TextBlock x:Name="HeadTitle" Text="@@NAME@@" Foreground="#FFFFFF"
+                     FontSize="22" FontWeight="SemiBold"/>
+          <TextBlock x:Name="HeadNote" Text="@@TAGLINE@@" Foreground="#B7BFCE" FontSize="13" Margin="0,3,0,0"/>
         </StackPanel>
-        <TextBlock Grid.Column="1" x:Name="TxtVersion" Text="@@VERSION@@"
-                   Foreground="#7C8698" FontSize="12" VerticalAlignment="Top"/>
-      </Grid>
+      </DockPanel>
     </Border>
 
-    <Grid Grid.Row="1" Margin="16,14,16,8">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="16"/>
-        <ColumnDefinition Width="360"/>
-      </Grid.ColumnDefinitions>
+    <Border DockPanel.Dock="Bottom" Background="#EAECF0" Padding="16,7">
+      <TextBlock x:Name="StatusLine" Text="Starting up..." Foreground="#3B4350" FontSize="12"/>
+    </Border>
 
-      <DockPanel Grid.Column="0">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,10">
-          <TextBlock Text="Android apps in this folder" FontSize="15" FontWeight="SemiBold"
-                     Foreground="#1F2430" VerticalAlignment="Center"/>
-          <Button x:Name="BtnRefresh" Content="Refresh" Margin="16,0,0,0" Padding="12,4"/>
-          <Button x:Name="BtnOpen" Content="Open" Margin="8,0,0,0" Padding="18,4" IsEnabled="False"/>
-          <Button x:Name="BtnFolder" Content="Open folder" Margin="8,0,0,0" Padding="12,4"/>
+    <Border DockPanel.Dock="Left" Width="330" Background="#F7F8FA" Padding="14,12,10,10">
+      <StackPanel>
+        <TextBlock Text="Android" FontSize="14" FontWeight="SemiBold" Foreground="#20242E"/>
+        <TextBlock x:Name="GuestState" Text="checking..." Foreground="#5B6472" Margin="0,4,0,8"
+                   TextWrapping="Wrap" FontSize="12"/>
+        <StackPanel Orientation="Horizontal">
+          <Button x:Name="SideStart" Content="Start Android" Padding="12,5"/>
+          <Button x:Name="SideStop" Content="Stop" Padding="12,5" Margin="8,0,0,0" IsEnabled="False"/>
         </StackPanel>
-        <Border BorderBrush="#DDE1E6" BorderThickness="1" Background="#FFFFFF">
-          <ListView x:Name="AppList" BorderThickness="0">
-            <ListView.View>
-              <GridView>
-                <GridViewColumn Header="App" Width="240" DisplayMemberBinding="{Binding Label}"/>
-                <GridViewColumn Header="Package" Width="260" DisplayMemberBinding="{Binding Package}"/>
-                <GridViewColumn Header="Size" Width="70" DisplayMemberBinding="{Binding SizeText}"/>
-                <GridViewColumn Header="Ready" Width="60" DisplayMemberBinding="{Binding ReadyText}"/>
-              </GridView>
-            </ListView.View>
-          </ListView>
-        </Border>
-      </DockPanel>
+        <Button x:Name="SideEngine" Content="Get the engine (about 42 MB)" Padding="12,5"
+                Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed"/>
+        <TextBlock x:Name="SideEngineNote" Text="" Foreground="#5B6472" FontSize="11"
+                   TextWrapping="Wrap" Margin="0,6,0,0"/>
 
-      <StackPanel Grid.Column="2">
-        <Border BorderBrush="#DDE1E6" BorderThickness="1" Background="#FFFFFF" Padding="14,12">
-          <StackPanel>
-            <TextBlock Text="Android" FontSize="15" FontWeight="SemiBold" Foreground="#1F2430"/>
-            <TextBlock x:Name="TxtGuestState" Text="checking..." Foreground="#5A6472"
-                       Margin="0,4,0,10" TextWrapping="Wrap"/>
-            <StackPanel Orientation="Horizontal">
-              <Button x:Name="BtnStart" Content="Start Android" Padding="14,6"/>
-              <Button x:Name="BtnStop" Content="Stop" Padding="14,6" Margin="8,0,0,0" IsEnabled="False"/>
-            </StackPanel>
-            <Button x:Name="BtnEngine" Content="Get the engine (about 42 MB)" Padding="14,6"
-                    Margin="0,8,0,0" HorizontalAlignment="Left" Visibility="Collapsed"/>
-            <TextBlock x:Name="TxtEngine" Text="" Foreground="#5A6472" Margin="0,6,0,0"
-                       TextWrapping="Wrap" FontSize="11"/>
-          </StackPanel>
-        </Border>
-
-        <TextBlock Text="Needs attention" FontSize="13" FontWeight="SemiBold" Foreground="#1F2430" Margin="0,14,0,6"/>
-        <Border BorderBrush="#DDE1E6" BorderThickness="1" Background="#FFFFFF">
-          <TextBox x:Name="ProblemBox" BorderThickness="0" IsReadOnly="True" TextWrapping="Wrap"
+        <TextBlock Text="Needs attention" FontSize="13" FontWeight="SemiBold"
+                   Foreground="#20242E" Margin="0,16,0,5"/>
+        <Border BorderBrush="#DCE0E6" BorderThickness="1" Background="#FFFFFF">
+          <TextBox x:Name="IssueList" BorderThickness="0" IsReadOnly="True" TextWrapping="Wrap"
                    VerticalScrollBarVisibility="Auto" Height="150" Padding="8" Background="#FFFFFF"/>
         </Border>
-        <Button x:Name="BtnRecheck" Content="Check again" Padding="12,4" Margin="0,6,0,0" HorizontalAlignment="Left"/>
+        <Button x:Name="SideCheck" Content="Check again" Padding="10,4" Margin="0,6,0,0"
+                HorizontalAlignment="Left"/>
 
-        <TextBlock Text="Log" FontSize="13" FontWeight="SemiBold" Foreground="#1F2430" Margin="0,14,0,6"/>
-        <Border BorderBrush="#DDE1E6" BorderThickness="1" Background="#FFFFFF">
-          <TextBox x:Name="LogBox" BorderThickness="0" IsReadOnly="True" TextWrapping="Wrap"
-                   VerticalScrollBarVisibility="Auto" Height="110" Padding="8"
+        <TextBlock Text="Log" FontSize="13" FontWeight="SemiBold" Foreground="#20242E" Margin="0,14,0,5"/>
+        <Border BorderBrush="#DCE0E6" BorderThickness="1" Background="#FFFFFF">
+          <TextBox x:Name="LogView" BorderThickness="0" IsReadOnly="True" TextWrapping="Wrap"
+                   VerticalScrollBarVisibility="Auto" Height="120" Padding="8"
                    FontFamily="Consolas" FontSize="11" Background="#FFFFFF"/>
         </Border>
       </StackPanel>
-    </Grid>
-
-    <Border Grid.Row="2" Background="#E9EBEF" Padding="16,8">
-      <TextBlock x:Name="TxtStatus" Text="Starting up..." Foreground="#3C4552" FontSize="12"/>
     </Border>
-  </Grid>
+
+    <DockPanel Margin="4,12,14,8">
+      <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+        <TextBlock Text="Android apps in this folder" FontSize="14" FontWeight="SemiBold"
+                   Foreground="#20242E" VerticalAlignment="Center"/>
+        <Button x:Name="ToolRefresh" Content="Refresh" Margin="14,0,0,0" Padding="10,4"/>
+        <Button x:Name="ToolOpen" Content="Open" Margin="8,0,0,0" Padding="16,4" IsEnabled="False"/>
+        <Button x:Name="ToolFolder" Content="Open folder" Margin="8,0,0,0" Padding="10,4"/>
+      </StackPanel>
+      <Border BorderBrush="#DCE0E6" BorderThickness="1" Background="#FFFFFF">
+        <ListView x:Name="AppGrid" BorderThickness="0">
+          <ListView.View>
+            <GridView>
+              <GridViewColumn Header="App" Width="250" DisplayMemberBinding="{Binding AppName}"/>
+              <GridViewColumn Header="Package" Width="280" DisplayMemberBinding="{Binding AppPackage}"/>
+              <GridViewColumn Header="Size" Width="80" DisplayMemberBinding="{Binding AppSize}"/>
+              <GridViewColumn Header="Ready" Width="70" DisplayMemberBinding="{Binding AppReady}"/>
+            </GridView>
+          </ListView.View>
+        </ListView>
+      </Border>
+    </DockPanel>
+  </DockPanel>
 </Window>

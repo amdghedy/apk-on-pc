@@ -1,7 +1,10 @@
-# Main.ps1 - the DroidDock window. Presentation only: every decision lives in Core.ps1
-# and every action goes through engine\start-guest.ps1.
+# Main.ps1 - the window. Second implementation.
 #
-# Started by Start-DroidDock.cmd (or .vbs) with -Root pointing at the product folder.
+# Written from Microsoft's WPF and PowerShell documentation: XamlReader for the layout,
+# FindName to reach the controls, one handler table for the buttons, and a dispatcher
+# pump so the window can repaint while a download is running on the same thread.
+#
+# All decisions live in Core.ps1 and every action goes through engine\start-guest.ps1.
 
 param([string]$Root = '')
 
@@ -9,241 +12,229 @@ $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ($Root -eq '') { $Root = Split-Path -Parent $here }
 $Root = (Resolve-Path -LiteralPath $Root).Path
-$logPath = Join-Path $Root 'droiddock-error.log'
+$crashLog = Join-Path $Root 'droiddock-error.log'
 
-# ---- hide the console window as early as possible --------------------------
-try {
-    Add-Type -Namespace Native -Name Win -MemberDefinition @'
+# ---- the console goes away first, before anything can go wrong ---------------
+$signature = @'
 [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-'@ -ErrorAction Stop
-    $h = [Native.Win]::GetConsoleWindow()
-    if ($h -ne [IntPtr]::Zero) { [void][Native.Win]::ShowWindow($h, 0) }
+'@
+try {
+    Add-Type -Namespace DroidDockNative -Name Console -MemberDefinition $signature -ErrorAction Stop
+    $console = [DroidDockNative.Console]::GetConsoleWindow()
+    if ($console -ne [IntPtr]::Zero) { [void][DroidDockNative.Console]::ShowWindow($console, 0) }
 } catch { }
+
+function Write-Crash {
+    param([string]$Text)
+    try { Add-Content -LiteralPath $crashLog -Value ((Get-Date).ToString('s') + '  ' + $Text) } catch { }
+    try { [System.Windows.MessageBox]::Show($Text, 'DroidDock', 'OK', 'Error') | Out-Null } catch { Write-Host $Text }
+}
 
 try {
     Add-Type -AssemblyName PresentationFramework -ErrorAction Stop
     Add-Type -AssemblyName PresentationCore -ErrorAction Stop
 } catch {
-    $msg = 'This PC cannot show the window because the .NET window components are missing. Details: ' + $_.Exception.Message
-    try { Add-Content -LiteralPath $logPath -Value ((Get-Date).ToString('s') + '  ' + $msg) } catch { }
-    Write-Host $msg
+    Write-Crash ('This PC cannot show the window because the .NET window components are missing. Details: ' + $_.Exception.Message)
     exit 1
 }
 
 . (Join-Path $here 'Core.ps1')
 
-function Show-Fatal {
-    param([string]$Message)
-    try {
-        [System.Windows.MessageBox]::Show($Message, 'DroidDock', 'OK', 'Error') | Out-Null
-    } catch {
-        Write-Host $Message
-    }
-    try { Add-Content -LiteralPath $logPath -Value ((Get-Date).ToString('s') + '  ' + $Message) } catch { }
-}
-
 try {
     $brand = Get-Branding -Root $Root
 
-    $xamlText = Get-Content -LiteralPath (Join-Path $here 'MainWindow.xaml') -Raw
-    $xamlText = $xamlText.Replace('@@NAME@@', [string]$brand['Name'])
-    $xamlText = $xamlText.Replace('@@TAGLINE@@', [string]$brand['Tagline'])
-    $xamlText = $xamlText.Replace('@@VERSION@@', [string]$brand['Version'])
+    $layout = Get-Content -LiteralPath (Join-Path $here 'MainWindow.xaml') -Raw
+    $layout = $layout.Replace('@@NAME@@', [string]$brand['Name'])
+    $layout = $layout.Replace('@@TAGLINE@@', [string]$brand['Tagline'])
+    $layout = $layout.Replace('@@VERSION@@', [string]$brand['Version'])
+    $window = [System.Windows.Markup.XamlReader]::Parse($layout)
 
-    $window = [System.Windows.Markup.XamlReader]::Parse($xamlText)
-
+    $names = @('HeadTitle', 'HeadNote', 'HeadVersion', 'StatusLine', 'GuestState',
+               'SideStart', 'SideStop', 'SideEngine', 'SideEngineNote', 'IssueList',
+               'SideCheck', 'LogView', 'ToolRefresh', 'ToolOpen', 'ToolFolder', 'AppGrid')
     $ui = @{}
-    foreach ($n in @('TxtTitle','TxtTagline','TxtVersion','AppList','BtnRefresh','BtnOpen','BtnFolder',
-                     'TxtGuestState','BtnStart','BtnStop','ProblemBox','BtnRecheck','LogBox','TxtStatus',
-                     'BtnEngine','TxtEngine')) {
-        $ui[$n] = $window.FindName($n)
-        if ($null -eq $ui[$n]) { throw "The window is missing the control named $n." }
+    foreach ($name in $names) {
+        $ui[$name] = $window.FindName($name)
+        if ($null -eq $ui[$name]) { throw "The window is missing the control named $name." }
     }
 
-    $script:Items = @()
-    $script:Apps = @()
+    $state = @{ Items = @(); Apps = @() }
 
-    function Add-Log {
-        param([string]$Text)
-        $stamp = (Get-Date).ToString('HH:mm:ss')
-        $old = $ui['LogBox'].Text
-        $line = "$stamp  $Text"
-        if ($old -eq '') { $ui['LogBox'].Text = $line } else { $ui['LogBox'].Text = $old + "`r`n" + $line }
-        $ui['LogBox'].ScrollToEnd()
-    }
-
-    function Pump-Ui {
-        # Lets the window redraw while a download is running on the same thread.
+    function Send-Repaint {
         [void][System.Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke(
             [System.Windows.Threading.DispatcherPriority]::Background, [action]{})
     }
 
+    function Write-Log {
+        param([string]$Line)
+        $stamp = (Get-Date).ToString('HH:mm:ss')
+        $old = $ui['LogView'].Text
+        if ($old -eq '') { $ui['LogView'].Text = "$stamp  $Line" }
+        else { $ui['LogView'].Text = $old + "`r`n" + "$stamp  $Line" }
+        $ui['LogView'].ScrollToEnd()
+    }
+
     function Set-Status {
-        param([string]$Text)
-        $ui['TxtStatus'].Text = $Text
+        param([string]$Line)
+        $ui['StatusLine'].Text = $Line
     }
 
-    function Update-EnginePanel {
-        # The download button is only offered when there is something to download.
-        if ((Get-EngineState -Root $Root) -eq 'ready') {
-            $ui['BtnEngine'].Visibility = 'Collapsed'
-        } else {
-            $ui['BtnEngine'].Visibility = 'Visible'
-        }
-    }
-
-    function Update-GuestPanel {
-        Update-EnginePanel
-        $r = Invoke-Engine -Root $Root -Arguments @('-Status') -TimeoutSec 30
-        if ($r.Ok -and $r.Data) {
-            if ($r.Data.booted) {
-                $ui['TxtGuestState'].Text = 'Running and reachable. Apps can be installed and opened.'
-                $ui['BtnStop'].IsEnabled = $true
-                $ui['BtnStart'].IsEnabled = $false
-            } elseif ($r.Data.running) {
-                $ui['TxtGuestState'].Text = 'Running, still starting up. The first boot takes several minutes.'
-                $ui['BtnStop'].IsEnabled = $true
-                $ui['BtnStart'].IsEnabled = $false
-            } else {
-                $ui['TxtGuestState'].Text = 'Not running.'
-                $ui['BtnStop'].IsEnabled = $false
-                $ui['BtnStart'].IsEnabled = (Test-ReadyToBoot -Items $script:Items)
-            }
-        } else {
-            $ui['TxtGuestState'].Text = 'I could not ask the engine about Android: ' + $r.Error
-            $ui['BtnStart'].IsEnabled = $false
-            $ui['BtnStop'].IsEnabled = $false
-        }
-    }
-
-    function Update-Problems {
-        $script:Items = @(Get-Preflight -Root $Root)
-        $lines = @(Get-ProblemLines -Items $script:Items)
-        if ($lines.Count -eq 0) {
-            $ui['ProblemBox'].Text = 'Nothing. Everything Android needs is in this folder.'
-        } else {
-            $ui['ProblemBox'].Text = ($lines -join "`r`n")
-        }
-        Set-Status (Get-StatusLine -Items $script:Items -AppCount $script:Apps.Count)
-        $ui['BtnStart'].IsEnabled = (Test-ReadyToBoot -Items $script:Items)
-    }
-
-    function Update-Apps {
-        $list = @(Get-AppList -Root $Root)
-        $view = New-Object System.Collections.Generic.List[object]
-        foreach ($a in $list) {
+    function Show-Apps {
+        $found = @(Get-AppList -Root $Root)
+        $rows = New-Object System.Collections.Generic.List[object]
+        foreach ($app in $found) {
             $ready = 'no'
-            if ($a.CanOpen) { $ready = 'yes' }
-            $view.Add([pscustomobject]@{
-                Label     = $a.Label
-                Package   = $a.Package
-                SizeText  = (Format-Size -Mb $a.SizeMb)
-                ReadyText = $ready
-                CanOpen   = $a.CanOpen
-                Activity  = $a.Activity
-                File      = $a.File
-                FileName  = $a.FileName
-                Note      = $a.Note
+            if ($app.CanOpen) { $ready = 'yes' }
+            $rows.Add([pscustomobject]@{
+                AppName = $app.Label
+                AppPackage = $app.Package
+                AppSize = (Format-Size -Mb $app.SizeMb)
+                AppReady = $ready
+                CanOpen = $app.CanOpen
+                Activity = $app.Activity
+                File = $app.File
+                Note = $app.Note
             })
         }
-        $script:Apps = $list
-        $ui['AppList'].ItemsSource = $view
-        $ui['BtnOpen'].IsEnabled = $false
-        if ($list.Count -eq 0) {
-            Add-Log ('No .apk files in ' + (Join-Path $Root 'apks') + '.')
-        } else {
-            Add-Log ("$($list.Count) app file(s) found.")
-        }
+        $state.Apps = $found
+        $ui['AppGrid'].ItemsSource = $rows
+        $ui['ToolOpen'].IsEnabled = $false
+        if ($found.Count -eq 0) { Write-Log ('No .apk files in ' + (Join-Path $Root 'apks') + '.') }
+        else { Write-Log ("$($found.Count) app file(s) found.") }
     }
 
-    function Refresh-All {
-        Update-Problems
-        Update-Apps
-        Update-GuestPanel
+    function Show-Preflight {
+        $state.Items = @(Get-Preflight -Root $Root)
+        $lines = @(Get-ProblemLines -Items $state.Items)
+        if ($lines.Count -eq 0) { $ui['IssueList'].Text = 'Nothing. Everything Android needs is in this folder.' }
+        else { $ui['IssueList'].Text = ($lines -join "`r`n") }
+        Set-Status (Get-StatusLine -Items $state.Items -AppCount $state.Apps.Count)
+        $ui['SideStart'].IsEnabled = (Test-ReadyToBoot -Items $state.Items)
     }
 
-    function Invoke-SelectedApp {
-        $sel = $ui['AppList'].SelectedItem
-        if ($null -eq $sel) { return }
-        if (-not $sel.CanOpen) {
-            [System.Windows.MessageBox]::Show([string]$sel.Note, [string]$brand['Name'], 'OK', 'Information') | Out-Null
+    function Show-Guest {
+        if ((Get-EngineState -Root $Root) -eq 'ready') { $ui['SideEngine'].Visibility = 'Collapsed' }
+        else { $ui['SideEngine'].Visibility = 'Visible' }
+
+        $answer = Invoke-Engine -Root $Root -Arguments @('-Status') -TimeoutSec 30
+        if (-not $answer.Ok) {
+            $ui['GuestState'].Text = 'I could not ask the engine about Android: ' + $answer.Error
+            $ui['SideStart'].IsEnabled = $false
+            $ui['SideStop'].IsEnabled = $false
             return
         }
-        Set-Status ('Opening ' + $sel.Label + ' in the Android window...')
-        $r = Invoke-Engine -Root $Root -Arguments @('-Open', ('"' + $sel.File + '"'), '-Package', $sel.Package, '-Activity', $sel.Activity) -TimeoutSec 300
-        if ($r.Ok) {
-            Add-Log ('Opened ' + $sel.Label + '.')
-            Set-Status ($sel.Label + ' is open in the Android window.')
+        if ($answer.Data.booted) {
+            $ui['GuestState'].Text = 'Running and reachable. Apps can be installed and opened.'
+            $ui['SideStart'].IsEnabled = $false
+            $ui['SideStop'].IsEnabled = $true
+        } elseif ($answer.Data.running) {
+            $ui['GuestState'].Text = 'Running, still starting up. The first boot takes several minutes.'
+            $ui['SideStart'].IsEnabled = $false
+            $ui['SideStop'].IsEnabled = $true
         } else {
-            Add-Log ('Could not open ' + $sel.Label + ': ' + $r.Error)
-            Set-Status ('Could not open ' + $sel.Label + '.')
-            [System.Windows.MessageBox]::Show($r.Error, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
+            $ui['GuestState'].Text = 'Not running.'
+            $ui['SideStart'].IsEnabled = (Test-ReadyToBoot -Items $state.Items)
+            $ui['SideStop'].IsEnabled = $false
         }
-        Update-GuestPanel
     }
 
-    $ui['BtnRefresh'].Add_Click({ Refresh-All })
-    $ui['BtnRecheck'].Add_Click({ Update-Problems; Update-GuestPanel })
-    $ui['BtnFolder'].Add_Click({ Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $Root + '"') })
+    function Update-All {
+        Show-Preflight
+        Show-Apps
+        Show-Guest
+    }
 
-    $ui['BtnStart'].Add_Click({
+    function Open-Chosen {
+        $chosen = $ui['AppGrid'].SelectedItem
+        if ($null -eq $chosen) { return }
+        if (-not $chosen.CanOpen) {
+            [System.Windows.MessageBox]::Show([string]$chosen.Note, [string]$brand['Name'], 'OK', 'Information') | Out-Null
+            return
+        }
+        Set-Status ('Opening ' + $chosen.AppName + ' in the Android window...')
+        $answer = Invoke-Engine -Root $Root -TimeoutSec 300 -Arguments @(
+            '-Open', ('"' + $chosen.File + '"'), '-Package', $chosen.AppPackage, '-Activity', $chosen.Activity)
+        if ($answer.Ok) {
+            Write-Log ('Opened ' + $chosen.AppName + '.')
+            Set-Status ($chosen.AppName + ' is open in the Android window.')
+        } else {
+            Write-Log ('Could not open ' + $chosen.AppName + ': ' + $answer.Error)
+            Set-Status ('Could not open ' + $chosen.AppName + '.')
+            [System.Windows.MessageBox]::Show($answer.Error, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
+        }
+        Show-Guest
+    }
+
+    function Start-Android {
         Set-Status 'Starting Android. The first boot takes several minutes.'
-        Add-Log 'Asking the engine to start Android.'
-        $r = Invoke-Engine -Root $Root -Arguments @('-Boot') -TimeoutSec 120
-        if ($r.Ok) {
-            Add-Log ([string]$r.Data.message)
+        Write-Log 'Asking the engine to start Android.'
+        $answer = Invoke-Engine -Root $Root -Arguments @('-Boot') -TimeoutSec 120
+        if ($answer.Ok) {
+            Write-Log ([string]$answer.Data.message)
             Set-Status 'Android is starting. A separate black window shows its screen.'
         } else {
-            Add-Log ('Could not start Android: ' + $r.Error)
+            Write-Log ('Could not start Android: ' + $answer.Error)
             Set-Status 'Android did not start.'
-            [System.Windows.MessageBox]::Show($r.Error, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
+            [System.Windows.MessageBox]::Show($answer.Error, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
         }
-        Update-GuestPanel
-    })
+        Show-Guest
+    }
 
-    $ui['BtnEngine'].Add_Click({
-        $ui['BtnEngine'].IsEnabled = $false
-        $ui['BtnStart'].IsEnabled = $false
+    function Stop-Android {
+        $answer = Invoke-Engine -Root $Root -Arguments @('-Stop') -TimeoutSec 60
+        if ($answer.Ok) { Write-Log ([string]$answer.Data.message) }
+        else { Write-Log ('Could not stop Android: ' + $answer.Error) }
+        Show-Guest
+    }
+
+    function Get-Engine {
+        $ui['SideEngine'].IsEnabled = $false
+        $ui['SideStart'].IsEnabled = $false
         Set-Status 'Fetching the engine. This is about 42 MB and happens once.'
-        Add-Log 'Fetching the engine from the release page.'
-        $progress = {
-            param($Message)
-            $ui['TxtEngine'].Text = $Message
-            Set-Status $Message
-            Pump-Ui
+        Write-Log 'Looking for the engine archives.'
+        $report = {
+            param($line)
+            $ui['SideEngineNote'].Text = $line
+            Set-Status $line
+            Send-Repaint
         }
         try {
-            [void](Install-Engine -Root $Root -Progress $progress)
-            Add-Log 'The engine is ready.'
+            [void](Install-Engine -Root $Root -Progress $report)
+            Write-Log 'The engine is ready.'
             Set-Status 'The engine is ready. Press Start Android.'
-            $ui['TxtEngine'].Text = 'The engine is ready.'
+            $ui['SideEngineNote'].Text = 'The engine is ready.'
         } catch {
-            $ui['TxtEngine'].Text = $_.Exception.Message
-            Add-Log ('The engine download did not finish: ' + $_.Exception.Message)
+            $ui['SideEngineNote'].Text = $_.Exception.Message
+            Write-Log ('The engine is not ready: ' + $_.Exception.Message)
             Set-Status 'The engine was not fetched.'
             [System.Windows.MessageBox]::Show($_.Exception.Message, [string]$brand['Name'], 'OK', 'Warning') | Out-Null
         }
-        $ui['BtnEngine'].IsEnabled = $true
-        Refresh-All
-    })
+        $ui['SideEngine'].IsEnabled = $true
+        Update-All
+    }
 
-    $ui['BtnStop'].Add_Click({
-        $r = Invoke-Engine -Root $Root -Arguments @('-Stop') -TimeoutSec 60
-        if ($r.Ok) { Add-Log ([string]$r.Data.message) } else { Add-Log ('Could not stop Android: ' + $r.Error) }
-        Update-GuestPanel
-    })
+    $buttons = @{
+        ToolRefresh = { Update-All }
+        SideCheck   = { Show-Preflight; Show-Guest }
+        ToolOpen    = { Open-Chosen }
+        SideStart   = { Start-Android }
+        SideStop    = { Stop-Android }
+        SideEngine  = { Get-Engine }
+        ToolFolder  = { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $Root + '"') }
+    }
+    foreach ($name in $buttons.Keys) { $ui[$name].Add_Click($buttons[$name]) }
 
-    $ui['BtnOpen'].Add_Click({ Invoke-SelectedApp })
-    $ui['AppList'].Add_SelectionChanged({
-        $sel = $ui['AppList'].SelectedItem
-        if ($null -ne $sel -and $sel.CanOpen) { $ui['BtnOpen'].IsEnabled = $true } else { $ui['BtnOpen'].IsEnabled = $false }
+    $ui['AppGrid'].Add_SelectionChanged({
+        $chosen = $ui['AppGrid'].SelectedItem
+        if ($null -ne $chosen -and $chosen.CanOpen) { $ui['ToolOpen'].IsEnabled = $true }
+        else { $ui['ToolOpen'].IsEnabled = $false }
     })
-    $ui['AppList'].Add_MouseDoubleClick({ Invoke-SelectedApp })
+    $ui['AppGrid'].Add_MouseDoubleClick({ Open-Chosen })
 
     $window.Add_Loaded({
-        Add-Log ('Started from ' + $Root)
-        Refresh-All
+        Write-Log ('Started from ' + $Root)
+        Update-All
     })
 
     [void]$window.ShowDialog()
@@ -251,6 +242,6 @@ try {
 } catch {
     $detail = $_.Exception.Message
     if ($_.ScriptStackTrace) { $detail = $detail + "`r`n`r`n" + $_.ScriptStackTrace }
-    Show-Fatal ("The window could not start.`r`n`r`n" + $detail)
+    Write-Crash ("The window could not start.`r`n`r`n" + $detail)
     exit 1
 }

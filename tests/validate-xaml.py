@@ -63,7 +63,8 @@ if dupes:
 
 main = MAIN.read_text(encoding="utf-8")
 
-m = re.search(r"foreach \(\$n in @\((.*?)\)\) \{", main, re.S)
+# The script may declare the names in an array and loop over it, or inline in the foreach.
+m = re.search(r"\$names\s*=\s*@\((.*?)\)", main, re.S) or re.search(r"foreach \(\$n in @\((.*?)\)\) \{", main, re.S)
 if not m:
     fail("could not find the list of control names in Main.ps1")
     wanted = set()
