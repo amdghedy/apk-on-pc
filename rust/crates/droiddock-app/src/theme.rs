@@ -164,11 +164,28 @@ pub fn set_text(id: u32, body: &str) {
     repaint();
 }
 
-#[allow(dead_code)]
+/// Show or hide anything the window draws: a line, a button or a table.
 pub fn set_visible(id: u32, visible: bool) {
+    let mut found = false;
     if let Ok(mut held) = LINES.lock() {
-        if let Some(line) = held.as_mut().and_then(|lines| lines.iter_mut().find(|l| l.id == id)) {
+        if let Some(line) = held.as_mut().and_then(|list| list.iter_mut().find(|l| l.id == id)) {
             line.visible = visible;
+            found = true;
+        }
+    }
+    if !found {
+        if let Ok(mut held) = BUTTONS.lock() {
+            if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
+                item.visible = visible;
+                found = true;
+            }
+        }
+    }
+    if !found {
+        if let Ok(mut held) = TABLES.lock() {
+            if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
+                item.visible = visible;
+            }
         }
     }
     repaint();
@@ -588,6 +605,15 @@ const ROW_HEIGHT: i32 = 30;
 
 fn draw_table(dc: Hdc, item: &TableItem) {
     unsafe {
+        // A hairline border, so an empty table still reads as a table rather than as a gap.
+        FillRect(dc, &item.rect, brush(EDGE));
+        let inside = Rect {
+            left: item.rect.left + 1,
+            top: item.rect.top + 1,
+            right: item.rect.right - 1,
+            bottom: item.rect.bottom - 1,
+        };
+        FillRect(dc, &inside, brush(PAPER));
         let header = Rect {
             left: item.rect.left,
             top: item.rect.top,
@@ -596,10 +622,10 @@ fn draw_table(dc: Hdc, item: &TableItem) {
         };
         FillRect(dc, &header, brush(PANEL));
         let body = Rect {
-            left: item.rect.left,
+            left: item.rect.left + 1,
             top: header.bottom,
-            right: item.rect.right,
-            bottom: item.rect.bottom,
+            right: item.rect.right - 1,
+            bottom: item.rect.bottom - 1,
         };
         FillRect(dc, &body, brush(PAPER));
 
