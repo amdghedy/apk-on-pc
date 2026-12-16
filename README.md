@@ -7,13 +7,13 @@ rights, and nothing else has to be present on the machine.
 The name and version live in one file, `branding.ps1`. Change it there and the window, the
 title bar and the log file name change with it.
 
-![The apps screen: a design proposal, not a screenshot](docs/apps-screen.png)
+![The apps screen](docs/apps-screen.png)
 
-*Interface design, not a screenshot.* The window has not been opened on Windows yet, so no real
-capture exists. The drawing also shows the apps as a tile grid, which is the intended look; the
-version in this repository lists them in a table instead. When someone runs it on Windows,
-replace `docs/apps-screen.png` with a real capture and delete this paragraph.
-
+*The design, and what the window is built to match.* The window has been built to this drawing:
+dark, a sidebar with Apps, Settings, Updates and About, app tiles four across, and the engine,
+image and mode summary along the bottom. A real capture follows once it has been opened on
+Windows; until then this file is the drawing, and whoever runs it first should replace
+`docs/apps-screen.png` with a capture and delete this sentence.
 
 ## What it does
 

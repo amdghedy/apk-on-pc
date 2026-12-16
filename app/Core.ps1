@@ -413,6 +413,77 @@ function Get-AppList {
     $apps.ToArray()
 }
 
+# ----------------------------------------------------------------- settings ---
+function Get-Settings {
+    # The values the Settings view edits, read from engine\config.txt.
+    param([string]$Root)
+
+    $settings = @{ memory = '3072'; cores = '4'; port = '5555'; iso = ''; adb = '' }
+    $file = Join-Path (Join-Path $Root 'engine') 'config.txt'
+    if (-not (Test-Path -LiteralPath $file)) { return $settings }
+
+    foreach ($line in Get-Content -LiteralPath $file) {
+        $trimmed = $line.Trim()
+        if ($trimmed -eq '' -or $trimmed.StartsWith('#')) { continue }
+        $pair = $trimmed -split '=', 2
+        if ($pair.Count -ne 2) { continue }
+        $settings[$pair[0].Trim().ToLower()] = $pair[1].Trim()
+    }
+    $settings
+}
+
+function Save-Settings {
+    # Writes memory, cores and port back into engine\config.txt, keeping the comments.
+    param([string]$Root, [string]$Memory, [string]$Cores, [string]$Port)
+
+    $memoryNumber = 0
+    $coresNumber = 0
+    $portNumber = 0
+    if (-not [int]::TryParse($Memory, [ref]$memoryNumber) -or $memoryNumber -lt 512 -or $memoryNumber -gt 16384) {
+        throw 'Memory has to be a number of megabytes between 512 and 16384.'
+    }
+    if (-not [int]::TryParse($Cores, [ref]$coresNumber) -or $coresNumber -lt 1 -or $coresNumber -gt 16) {
+        throw 'Cores has to be a number between 1 and 16.'
+    }
+    if (-not [int]::TryParse($Port, [ref]$portNumber) -or $portNumber -lt 1024 -or $portNumber -gt 65535) {
+        throw 'The port has to be a number between 1024 and 65535.'
+    }
+
+    $file = Join-Path (Join-Path $Root 'engine') 'config.txt'
+    $wanted = @{ memory = [string]$memoryNumber; cores = [string]$coresNumber; port = [string]$portNumber }
+    $written = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+
+    if (Test-Path -LiteralPath $file) {
+        foreach ($line in Get-Content -LiteralPath $file) {
+            $trimmed = $line.Trim()
+            $pair = $trimmed -split '=', 2
+            $key = ''
+            if ($trimmed -ne '' -and -not $trimmed.StartsWith('#') -and $pair.Count -eq 2) { $key = $pair[0].Trim().ToLower() }
+            if ($key -ne '' -and $wanted.ContainsKey($key)) {
+                $written.Add($key + '=' + $wanted[$key])
+                $seen[$key] = $true
+            } else {
+                $written.Add($line)
+            }
+        }
+    }
+    foreach ($key in @('memory', 'cores', 'port')) {
+        if (-not $seen.ContainsKey($key)) { $written.Add($key + '=' + $wanted[$key]) }
+    }
+    Set-Content -LiteralPath $file -Value $written -Encoding ASCII
+    $true
+}
+
+function Get-InstalledEngineVersion {
+    # What the last unpack actually was, as recorded in qemu\.installed.
+    param([string]$Root)
+
+    $marker = Join-Path (Join-Path $Root 'qemu') '.installed'
+    if (-not (Test-Path -LiteralPath $marker)) { return '' }
+    (Get-Content -LiteralPath $marker -TotalCount 1)
+}
+
 # ---------------------------------------------------------- engine payload ---
 function Get-EngineSource {
     # engine\source.json: which archives, where from, what they must weigh.
