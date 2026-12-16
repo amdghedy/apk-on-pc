@@ -13,6 +13,7 @@ pub mod image;
 pub mod fake_system;
 pub mod link;
 pub mod qmp;
+pub mod notifications;
 pub mod selfcheck;
 pub mod system;
 pub mod tools;
@@ -1177,6 +1178,50 @@ impl Engine for QemuEngine {
                 "Android would not install it. adb said: {}",
                 output.trim()
             )))
+        }
+    }
+
+    /// What Android is showing as notifications right now.
+    ///
+    /// No helper and no permission: this is read through adb, which is allowed to dump the
+    /// notification state. A dump this app cannot make sense of is an error with a sentence, never
+    /// an empty list, because an empty list claims nothing has happened.
+    fn notifications(&self) -> Result<Vec<droiddock_core::engine::Notice>, EngineError> {
+        if self.guest_pid().is_none() {
+            return Err(EngineError::refused(
+                "Android is not running, so there are no notifications to read.",
+            ));
+        }
+        let Some(adb) = self.adb() else {
+            return Err(EngineError::refused(
+                "adb.exe was not found, so notifications cannot be read. See the adb line in the window for where to get it.",
+            ));
+        };
+        let address = self.address();
+        let _ = self.system.run(&adb, &["connect".to_string(), address.clone()]);
+        match self.system.run(
+            &adb,
+            &[
+                "-s".to_string(),
+                address,
+                "shell".to_string(),
+                "dumpsys".to_string(),
+                "notification".to_string(),
+                "--noredact".to_string(),
+            ],
+        ) {
+            Ok((0, output)) => notifications::parse(&output).map_err(EngineError::refused),
+            Ok((_, output)) => {
+                let said = output.trim();
+                Err(EngineError::refused(if said.is_empty() {
+                    String::from("Android would not say what it is showing and gave no reason.")
+                } else {
+                    format!("Android would not say what it is showing: {said}")
+                }))
+            }
+            Err(why) => Err(EngineError::refused(format!(
+                "adb could not ask Android what it is showing: {why}"
+            ))),
         }
     }
 

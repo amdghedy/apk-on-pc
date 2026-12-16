@@ -36,11 +36,11 @@ fn on_a_bare_machine_every_step_names_itself_and_the_summary_names_the_first_fai
     let summary = selfcheck::summary(&steps);
     assert!(summary.as_str().contains("emulator failed"), "{}", summary.as_str());
     assert!(
-        summary.as_str().contains("bios-256k.bin"),
-        "the failing step's own words should be in the sentence: {}",
+        summary.as_str().ends_with("The lines above say what was found."),
+        "the bottom line ends on a full sentence: {}",
         summary.as_str()
     );
-    assert!(summary.as_str().chars().count() <= 113, "the status line is one line: {}", summary.as_str());
+    assert!(summary.as_str().chars().count() <= 60, "the status line is one line: {}", summary.as_str());
 }
 
 #[test]

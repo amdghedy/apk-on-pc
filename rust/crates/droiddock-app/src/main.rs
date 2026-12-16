@@ -640,6 +640,7 @@ impl Dock {
             &info.package,
             &book,
             &size_note,
+            self.engine.paths().clone(),
         );
         if sentence.is_empty() {
             self.message(&format!("The window for {} was closed.", info.package));

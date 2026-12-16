@@ -189,11 +189,11 @@ pub fn summary(steps: &[Step]) -> Message {
             format!("Every step that could be tried passed. {skipped} were not tried.")
         });
     }
+    // The bottom line is one line wide, so it ends on a full sentence rather than being cut
+    // mid-word: the step above it already carries the whole finding.
     let first = failed[0];
-    let mut sentence = format!("{} failed: {}", first.name, first.detail);
-    // The status line is one line wide, and the step above already carries the whole finding.
-    if sentence.chars().count() > 110 {
-        sentence = sentence.chars().take(107).collect::<String>() + "...";
-    }
-    Message::new(&sentence)
+    Message::new(&format!(
+        "{} failed. The lines above say what was found.",
+        first.name
+    ))
 }

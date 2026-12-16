@@ -93,6 +93,28 @@ pub enum GuestState {
     Unreachable,
 }
 
+/// One notification as Android shows it. Plain data: the window shows it and never learns how it
+/// was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub package: String,
+    pub title: String,
+    pub text: String,
+}
+
+impl Notice {
+    /// One line for the window: who it came from and what it says.
+    pub fn line(&self) -> String {
+        let name = self.package.rsplit('.').next().unwrap_or(&self.package);
+        match (self.title.is_empty(), self.text.is_empty()) {
+            (true, true) => format!("{name}: (no text)"),
+            (false, true) => format!("{name}: {}", self.title),
+            (true, false) => format!("{name}: {}", self.text),
+            (false, false) => format!("{name}: {} - {}", self.title, self.text),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestStatus {
     pub state: GuestState,
@@ -148,6 +170,15 @@ pub trait Engine {
 
     /// Open an installed app by package and activity.
     fn open_app(&self, package: &str, activity: &str) -> Result<(), EngineError>;
+
+    /// What Android is showing as notifications right now. A backend that cannot read them says
+    /// so; the window shows that sentence rather than an empty list, because an empty list claims
+    /// nothing has happened.
+    fn notifications(&self) -> Result<Vec<Notice>, EngineError> {
+        Err(EngineError::refused(
+            "This backend cannot read Android's notifications.",
+        ))
+    }
 
     /// Ask Android for a screen of exactly this size, so the picture in an app's own window is
     /// one pixel to one pixel instead of scaled.
