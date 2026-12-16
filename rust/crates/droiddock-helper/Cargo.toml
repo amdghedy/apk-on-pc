@@ -1,0 +1,8 @@
+[package]
+name = "droiddock-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The line protocol and frame framing of the Android-side helper, with no socket in sight"
+
+[dependencies]

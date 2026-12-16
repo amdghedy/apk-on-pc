@@ -8,6 +8,7 @@ members = [
     "crates/droiddock-native",
     "crates/droiddock-dex",
     "crates/droiddock-mf",
+    "crates/droiddock-helper",
     "crates/droiddock-app",
 ]
 
