@@ -263,7 +263,14 @@ impl Dock {
                 );
             }
         }
-        crate::theme::set_text(self.txt_installed, &format!("Installed: {}", report.version));
+        // A label followed by nothing reads as a fault. On a machine with nothing installed there
+        // is no version to print, so the line says that in words.
+        let installed = if report.version.trim().is_empty() {
+            String::from("Installed: nothing yet")
+        } else {
+            format!("Installed: {}", report.version)
+        };
+        crate::theme::set_text(self.txt_installed, &installed);
         crate::theme::set_text(self.txt_offered, &format!(
             "Offered: {} check(s) still open",
             report

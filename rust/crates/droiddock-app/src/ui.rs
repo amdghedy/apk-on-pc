@@ -327,7 +327,7 @@ impl Dock {
             line(updates_page, "Updates", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
         let txt_updates_note = line(
             updates_page,
-            "The engine is the emulator folder. This page says what is installed and what the repository offers.",
+            "The engine is the emulator folder. This page says what is installed and what is offered.",
             CONTENT_X,
             74,
             CONTENT_W,
