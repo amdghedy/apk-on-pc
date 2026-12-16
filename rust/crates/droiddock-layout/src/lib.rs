@@ -85,6 +85,11 @@ pub const CHECK_ENGINE: Rect = Rect::new(CONTENT_X, 186, 220, 34);
 /// Under it: the image and the check, side by side.
 pub const GET_IMAGE: Rect = Rect::new(CONTENT_X, 232, 200, 34);
 pub const CHECK_ALL: Rect = Rect::new(CONTENT_X + 210, 232, 160, 34);
+/// The notification list on its own page: six lines, one per notification.
+pub const NOTICE_COUNT: usize = 6;
+pub const NOTICE_Y: i32 = 124;
+pub const NOTICE_H: i32 = 22;
+
 /// The six steps the check writes. Each one gets three rows: the name, the verdict beside it, and
 /// the detail in its own column, which may take the other two rows when it is long. Six of those
 /// fit between here and the footer, so a long sentence wraps instead of running off the edge.

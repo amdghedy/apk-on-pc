@@ -22,8 +22,6 @@ pub struct Shared {
     /// Set once the stream has ended, with the sentence to show.
     pub ending: Mutex<Option<String>>,
     pub frames: Mutex<usize>,
-    /// The notification text the poll thread left for the window to paint.
-    pub notices: Mutex<Option<String>>,
 }
 
 struct SlotSink {
@@ -81,7 +79,6 @@ pub fn show(
     package: &str,
     book: &droiddock_core::SizeBook,
     size_note: &str,
-    paths: droiddock_core::EnginePaths,
 ) -> String {
     let (width, height) = (plan.width, plan.height);
     let shared = Arc::new(Shared::default());
@@ -90,7 +87,7 @@ pub fn show(
     let mut window = nwg::Window::default();
     nwg::Window::builder()
         .title(title)
-        .size((width as i32 + 16, height as i32 + 168))
+        .size((width as i32 + 16, height as i32 + 90))
         .center(true)
         .build(&mut window)
         .expect("viewer window");
@@ -108,7 +105,7 @@ pub fn show(
     nwg::Label::builder()
         .parent(&window)
         .position((10, height as i32 + 18))
-        .size((width as i32 - 160, 44))
+        .size((width as i32 - 4, 44))
         .text(&format!(
             "Showing this app in its own window, decoded by Windows, at {}. Press the size button to change it for this app; the next window uses it. If this window stays black, close it and press Open in Android: the app is installed there too.{size_note}",
             droiddock_core::window_size::name_of(plan.width, plan.height)
@@ -116,23 +113,12 @@ pub fn show(
         .build(&mut status)
         .expect("status line");
 
-    // Notifications, read out of Android through adb. A list rather than a toast: a toast from a
-    // portable exe can be attributed to the wrong app, which is worse than no toast.
-    let mut notices = nwg::Label::default();
-    nwg::Label::builder()
-        .parent(&window)
-        .position((10, height as i32 + 68))
-        .size((width as i32 - 4, 92))
-        .text("Notifications: reading what Android is showing, every five seconds.")
-        .build(&mut notices)
-        .expect("notifications");
-
     // The size is one of two, remembered per app. It applies to the next window rather than this
     // one: changing the guest's screen underneath a running stream would kill it mid-picture.
     let mut size_button = nwg::Button::default();
     nwg::Button::builder()
         .parent(&window)
-        .position((width as i32 - 140, height as i32 + 18))
+        .position((width as i32 - 132, height as i32 + 60))
         .size((124, 26))
         .text(&format!("Size: {}", droiddock_core::window_size::name_of(plan.width, plan.height)))
         .build(&mut size_button)
@@ -140,7 +126,6 @@ pub fn show(
 
     // Both handlers below write into the status line, so it is shared rather than moved into one.
     let status = std::rc::Rc::new(status);
-    let notices = std::rc::Rc::new(notices);
 
 
 
@@ -151,44 +136,6 @@ pub fn show(
         .expect("notice");
     let sender = notice.sender();
 
-    // The poll. Five seconds is slow enough to cost nothing and quick enough to read; what it
-    // cannot do is see a notification that appears and clears in between, and the window says so.
-    {
-        let stop = stop.clone();
-        let paths = paths.clone();
-        let shared = shared.clone();
-        let sender = notice.sender();
-        std::thread::spawn(move || {
-            let engine = droiddock_backends::chosen(paths);
-            while !stop.load(Ordering::Relaxed) {
-                let text = match engine.notifications() {
-                    Ok(found) if found.is_empty() => {
-                        String::from("Notifications: none right now. Read from Android every five seconds.")
-                    }
-                    Ok(found) => {
-                        let mut lines = vec![String::from(
-                            "Notifications, read from Android every five seconds:",
-                        )];
-                        for notice in found.iter().take(4) {
-                            lines.push(notice.line());
-                        }
-                        lines.join("\r\n")
-                    }
-                    Err(error) => format!("Notifications: {}.", error.sentence()),
-                };
-                if let Ok(mut slot) = shared.notices.lock() {
-                    *slot = Some(text);
-                }
-                sender.notice();
-                for _ in 0..50 {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-            }
-        });
-    }
 
     {
         let shared = shared.clone();
@@ -232,13 +179,8 @@ pub fn show(
         // flag live in a cell beside it. The bitmap has to outlive the control that shows it.
         let held = std::rc::Rc::new(std::cell::RefCell::new((None::<nwg::Bitmap>, false)));
         let status = status.clone();
-        let notices = notices.clone();
         nwg::full_bind_event_handler(&window_handle, move |event, _data, _handle| match event {
             nwg::Event::OnNotice => {
-                let newest_notices = shared.notices.lock().ok().and_then(|mut slot| slot.take());
-                if let Some(text) = newest_notices {
-                    notices.set_text(&text);
-                }
                 let newest = shared.picture.lock().ok().and_then(|mut slot| slot.take());
                 if let Some((w, h, pixels)) = newest {
                     let bytes = bmp_bytes(w, h, &pixels);

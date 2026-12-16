@@ -20,6 +20,7 @@ pub enum View {
     Store,
     Settings,
     Updates,
+    Notifications,
     About,
 }
 
@@ -37,6 +38,8 @@ pub struct Dock {
     /// Which missing pieces have already gone into the log, so a timer that ticks every second
     /// does not fill the file.
     pub noted: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Which page is showing, so the notification poll only runs where it is being read.
+    pub showing: std::cell::Cell<View>,
     /// Whether the person has already been told the guest is not answering.
     pub complained: std::cell::Cell<bool>,
     /// Work that happens on a thread of its own, so a download never freezes the window.
@@ -56,6 +59,7 @@ pub struct Dock {
     pub nav_store: u32,
     pub nav_settings: u32,
     pub nav_updates: u32,
+    pub nav_notifications: u32,
     pub nav_about: u32,
 
     pub heading_apps: u32,
@@ -95,6 +99,10 @@ pub struct Dock {
     pub txt_installed: u32,
     pub txt_offered: u32,
     pub btn_check_engine: u32,
+    pub heading_notifications: u32,
+    pub txt_notifications_note: u32,
+    /// The notification lines, top to bottom.
+    pub notification_lines: Vec<u32>,
     pub btn_get_image: u32,
     pub btn_check_all: u32,
     /// The six steps the self-check writes: name, verdict and detail for each, top to bottom.
@@ -150,7 +158,8 @@ impl Dock {
         let store_page = 1u8;
         let settings_page = 2u8;
         let updates_page = 3u8;
-        let about_page = 4u8;
+        let notifications_page = 4u8;
+        let about_page = 5u8;
         let everywhere = crate::theme::EVERY;
         let line = |page: u8, body: &str, x: i32, y: i32, w: i32, h: i32, style: crate::theme::Style| {
             crate::theme::text(page, (x, y, w, h), body, style)
@@ -183,7 +192,8 @@ impl Dock {
         let nav_store = nav(store_page, "Store", 138);
         let nav_settings = nav(settings_page, "Settings", 180);
         let nav_updates = nav(updates_page, "Updates", 222);
-        let nav_about = nav(about_page, "About", 264);
+        let nav_notifications = nav(notifications_page, "Notifications", 264);
+        let nav_about = nav(about_page, "About", 306);
 
         // ---- Apps -------------------------------------------------------
         let heading_apps = line(apps_page, "Your apps", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
@@ -409,6 +419,31 @@ impl Dock {
             check_lines.push((name, verdict, detail));
         }
 
+        // ---- Notifications ----------------------------------------------
+        let heading_notifications =
+            line(notifications_page, "Notifications", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
+        let txt_notifications_note = line(
+            notifications_page,
+            "What Android is showing, read with adb every five seconds. A notification that appears and clears between reads is missed.",
+            CONTENT_X,
+            74,
+            CONTENT_W,
+            36,
+            crate::theme::Style::Paragraph,
+        );
+        let mut notification_lines = Vec::with_capacity(layout::NOTICE_COUNT);
+        for index in 0..layout::NOTICE_COUNT {
+            notification_lines.push(line(
+                notifications_page,
+                "",
+                CONTENT_X,
+                layout::NOTICE_Y + index as i32 * layout::NOTICE_H,
+                CONTENT_W,
+                layout::NOTICE_H,
+                crate::theme::Style::Quiet,
+            ));
+        }
+
         // ---- About ------------------------------------------------------
         let heading_about = line(about_page, "About", CONTENT_X, 20, 320, 34, crate::theme::Style::Title);
         let about_body = line(
@@ -467,6 +502,7 @@ impl Dock {
             .expect("ticker");
 
         Dock {
+            showing: std::cell::Cell::new(View::Apps),
             window,
             engine,
             root,
@@ -479,6 +515,7 @@ impl Dock {
             nav_store,
             nav_settings,
             nav_updates,
+            nav_notifications,
             nav_about,
             heading_apps,
             txt_app_count,
@@ -513,6 +550,9 @@ impl Dock {
             txt_installed,
             txt_offered,
             btn_check_engine,
+            heading_notifications,
+            txt_notifications_note,
+            notification_lines,
             btn_get_image,
             btn_check_all,
             check_lines,

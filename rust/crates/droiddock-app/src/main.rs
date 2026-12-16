@@ -157,7 +157,10 @@ fn run() {
                     }
                     // The guest's status is polled, not guessed: this is what notices a guest
                     // becoming reachable and writes the boot time down.
-                    nwg::Event::OnTimerTick => dock.refresh_guest(),
+                    nwg::Event::OnTimerTick => {
+                        dock.refresh_guest();
+                        dock.refresh_notifications();
+                    }
 
                     _ => {}
                 }
@@ -190,6 +193,9 @@ impl Dock {
             self.show(View::Settings);
         } else if handle == self.nav_updates {
             self.show(View::Updates);
+        } else if handle == self.nav_notifications {
+            self.show(View::Notifications);
+            self.refresh_notifications();
         } else if handle == self.nav_about {
             self.show(View::About);
         } else if handle == self.btn_start {
@@ -640,7 +646,6 @@ impl Dock {
             &info.package,
             &book,
             &size_note,
-            self.engine.paths().clone(),
         );
         if sentence.is_empty() {
             self.message(&format!("The window for {} was closed.", info.package));
@@ -849,13 +854,34 @@ impl Dock {
 
     /// Show one page and mark the active nav entry. Stock buttons cannot change colour, so the
     /// active page carries a marker instead.
+    /// Read what Android is showing, but only while its page is the one being looked at: a poll
+    /// nobody can see is a subprocess every five seconds for nothing.
+    pub fn refresh_notifications(&self) {
+        if self.showing.get() != View::Notifications {
+            return;
+        }
+        let text = match self.engine.notifications() {
+            Ok(found) if found.is_empty() => {
+                vec![String::from("Nothing is showing right now.")]
+            }
+            Ok(found) => found.iter().map(|notice| notice.line()).collect(),
+            Err(error) => vec![error.sentence().to_string()],
+        };
+        for (index, line) in self.notification_lines.iter().enumerate() {
+            let body = text.get(index).cloned().unwrap_or_default();
+            crate::theme::set_text(*line, &body);
+        }
+    }
+
     pub fn show(&self, view: View) {
+        self.showing.set(view);
         let page = match view {
             View::Apps => 0u8,
             View::Store => 1,
             View::Settings => 2,
             View::Updates => 3,
-            View::About => 4,
+            View::Notifications => 4,
+            View::About => 5,
         };
         // One call. The scene shows everything that belongs to this page - its text, its buttons,
         // its fields and its table - and lights the matching sidebar entry. There is no second list
