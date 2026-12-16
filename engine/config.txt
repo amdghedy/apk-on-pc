@@ -1,0 +1,19 @@
+# Settings for Start-APK-on-PC.cmd
+# Edit the values on the right of the = sign. Nothing else in this file needs touching.
+
+# The Android image to boot. Put the .iso next to this file, or give a full path.
+iso=Bliss-v15.9.2-x86_64-OFFICIAL-foss-20241011.iso
+
+# Memory given to Android, in megabytes. 3072 is a good default.
+# If your PC has 8 GB or less, use 2048. More than 4096 will not help.
+memory=3072
+
+# CPU cores given to Android. With software emulation 2 to 4 is the useful range.
+# More cores than that makes it slower, not faster.
+cores=4
+
+# The port your PC uses to talk to Android with adb.
+port=5555
+
+# Optional: full path to adb.exe if it is not on your PATH and not in a folder named platform-tools.
+# adb=C:\platform-tools\adb.exe

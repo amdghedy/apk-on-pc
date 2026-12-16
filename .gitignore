@@ -1,0 +1,15 @@
+# The emulator folder and the Android image are downloaded, not committed.
+qemu/
+*.iso
+engine.zip
+*.h264
+
+# App files the user adds.
+apks/*.apk
+
+# Runtime leftovers.
+guest.pid
+serial.log
+qemu.log
+droiddock-error.log
+out/
