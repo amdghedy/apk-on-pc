@@ -108,6 +108,22 @@ struct ButtonItem {
     pressed: bool,
 }
 
+/// One text field the window draws. Windows paints an edit control in the system colours whatever
+/// the app asks for, so the field, its caret and its typing are all handled here. What a person gets
+/// is what a field needs: click to focus, type, backspace, and Enter to run the page's action.
+struct FieldItem {
+    id: u32,
+    #[allow(dead_code)]
+    page: u8,
+    rect: Rect,
+    value: String,
+    numeric: bool,
+    focused: bool,
+    visible: bool,
+    /// The button Enter should press while this field has focus, if any.
+    action: Option<u32>,
+}
+
 /// One table the window draws: a header, rows, a selection and a scroll offset.
 struct TableItem {
     id: u32,
@@ -122,6 +138,7 @@ struct TableItem {
 }
 
 static BUTTONS: Mutex<Option<Vec<ButtonItem>>> = Mutex::new(None);
+static FIELDS: Mutex<Option<Vec<FieldItem>>> = Mutex::new(None);
 static TABLES: Mutex<Option<Vec<TableItem>>> = Mutex::new(None);
 static CLICKS: Mutex<Option<Vec<u32>>> = Mutex::new(None);
 static HOVER: AtomicU32 = AtomicU32::new(0);
@@ -185,6 +202,14 @@ pub fn set_visible(id: u32, visible: bool) {
         if let Ok(mut held) = TABLES.lock() {
             if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|t| t.id == id)) {
                 item.visible = visible;
+                found = true;
+            }
+        }
+    }
+    if !found {
+        if let Ok(mut held) = FIELDS.lock() {
+            if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.id == id)) {
+                item.visible = visible;
             }
         }
     }
@@ -241,6 +266,55 @@ pub fn set_active(id: u32, active: bool) {
     if let Ok(mut held) = BUTTONS.lock() {
         if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|b| b.id == id)) {
             item.active = active;
+        }
+    }
+    repaint();
+}
+
+/// Put a text field on the window.
+pub fn field(
+    page: u8,
+    rect: (i32, i32, i32, i32),
+    value: &str,
+    numeric: bool,
+    action: Option<u32>,
+) -> u32 {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let item = FieldItem {
+        id,
+        page,
+        rect: Rect {
+            left: rect.0,
+            top: rect.1,
+            right: rect.0 + rect.2,
+            bottom: rect.1 + rect.3,
+        },
+        value: value.to_string(),
+        numeric,
+        focused: false,
+        visible: page == EVERY,
+        action,
+    };
+    if let Ok(mut held) = FIELDS.lock() {
+        held.get_or_insert_with(Vec::new).push(item);
+    }
+    id
+}
+
+pub fn field_value(id: u32) -> String {
+    FIELDS
+        .lock()
+        .ok()
+        .and_then(|held| {
+            held.as_ref().and_then(|list| list.iter().find(|f| f.id == id).map(|f| f.value.clone()))
+        })
+        .unwrap_or_default()
+}
+
+pub fn set_field_value(id: u32, value: &str) {
+    if let Ok(mut held) = FIELDS.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.id == id)) {
+            item.value = value.to_string();
         }
     }
     repaint();
@@ -346,6 +420,8 @@ const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_CHAR: u32 = 0x0102;
+const WM_KEYDOWN: u32 = 0x0100;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
 const GWLP_WNDPROC: i32 = -4;
@@ -677,6 +753,66 @@ fn draw_table(dc: Hdc, item: &TableItem) {
     }
 }
 
+fn draw_field(dc: Hdc, item: &FieldItem) {
+    unsafe {
+        FillRect(dc, &item.rect, brush(behind(item.rect.left, item.rect.top)));
+        let corner = radius(item.rect.bottom - item.rect.top);
+        let border = if item.focused { ACCENT } else { EDGE };
+        let pen = CreatePen(0, 1, colour(border));
+        let old_pen = SelectObject(dc, pen);
+        let old_brush = SelectObject(dc, brush(SURFACE));
+        RoundRect(
+            dc,
+            item.rect.left,
+            item.rect.top,
+            item.rect.right,
+            item.rect.bottom,
+            corner,
+            corner,
+        );
+        SelectObject(dc, old_brush);
+        SelectObject(dc, old_pen);
+        DeleteObject(pen);
+
+        SelectObject(dc, font(15, 400));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, colour(INK));
+        let shown: Vec<u16> = item.value.encode_utf16().collect();
+        let mut area = Rect {
+            left: item.rect.left + 10,
+            top: item.rect.top,
+            right: item.rect.right - 10,
+            bottom: item.rect.bottom,
+        };
+        let width = DrawTextW(
+            dc,
+            shown.as_ptr(),
+            shown.len() as i32,
+            &mut area,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        if item.focused {
+            // A caret at the end of what has been typed. It does not blink: it says the field is the
+            // one that will take the next key.
+            let caret = Rect {
+                left: item.rect.left + 11 + width,
+                top: item.rect.top + 7,
+                right: item.rect.left + 12 + width,
+                bottom: item.rect.bottom - 7,
+            };
+            FillRect(dc, &caret, brush(INK));
+        }
+    }
+}
+
+fn paint_fields(dc: Hdc) {
+    let Ok(held) = FIELDS.lock() else { return };
+    let Some(items) = held.as_ref() else { return };
+    for item in items.iter().filter(|item| item.visible) {
+        draw_field(dc, item);
+    }
+}
+
 fn paint_buttons(dc: Hdc) {
     let Ok(held) = BUTTONS.lock() else { return };
     let Some(items) = held.as_ref() else { return };
@@ -710,6 +846,60 @@ fn button_at(x: i32, y: i32) -> Option<u32> {
         .filter(|item| item.visible)
         .find(|item| x >= item.rect.left && x < item.rect.right && y >= item.rect.top && y < item.rect.bottom)
         .map(|item| item.id)
+}
+
+fn field_at(x: i32, y: i32) -> Option<u32> {
+    let held = FIELDS.lock().ok()?;
+    let items = held.as_ref()?;
+    items
+        .iter()
+        .filter(|item| item.visible)
+        .find(|item| x >= item.rect.left && x < item.rect.right && y >= item.rect.top && y < item.rect.bottom)
+        .map(|item| item.id)
+}
+
+fn focus_field(id: u32) {
+    if let Ok(mut held) = FIELDS.lock() {
+        if let Some(items) = held.as_mut() {
+            for item in items.iter_mut() {
+                item.focused = item.id == id && id != 0;
+            }
+        }
+    }
+    repaint();
+}
+
+
+fn type_into_focused(character: char) -> bool {
+    let mut took = false;
+    if let Ok(mut held) = FIELDS.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.focused)) {
+            let allowed = if item.numeric { character.is_ascii_digit() } else { !character.is_control() };
+            if allowed && item.value.chars().count() < 120 {
+                item.value.push(character);
+                took = true;
+            }
+        }
+    }
+    if took {
+        repaint();
+    }
+    took
+}
+
+fn backspace_focused() -> bool {
+    let mut took = false;
+    if let Ok(mut held) = FIELDS.lock() {
+        if let Some(item) = held.as_mut().and_then(|list| list.iter_mut().find(|f| f.focused)) {
+            if item.value.pop().is_some() {
+                took = true;
+            }
+        }
+    }
+    if took {
+        repaint();
+    }
+    took
 }
 
 fn table_at(x: i32, y: i32) -> Option<u32> {
@@ -753,6 +943,7 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
                 paint_surfaces(dc, client);
                 paint_tables(dc);
                 paint_lines(dc);
+                paint_fields(dc);
                 paint_buttons(dc);
                 unsafe { EndPaint(hwnd, &state) };
             }
@@ -784,9 +975,15 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
             PRESSING.store(found, Ordering::Relaxed);
             if found != 0 {
                 set_button_state(found, None, Some(true));
+                focus_field(0);
                 repaint();
+            } else if let Some(field) = field_at(x, y) {
+                focus_field(field);
             } else if let Some(table) = table_at(x, y) {
+                focus_field(0);
                 select_row(table, x, y);
+            } else {
+                focus_field(0);
             }
             0
         }
@@ -814,6 +1011,43 @@ extern "system" fn paint(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> Lresult {
                 scroll_table(id, if delta < 0 { 3 } else { -3 });
             }
             0
+        }
+        WM_CHAR => {
+            let character = char::from_u32(w as u32).unwrap_or('\0');
+            if type_into_focused(character) {
+                return 0;
+            }
+            unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
+        }
+        WM_KEYDOWN => {
+            match w as u32 {
+                0x08 => {
+                    if backspace_focused() {
+                        return 0;
+                    }
+                }
+                0x0D => {
+                    let action = FIELDS.lock().ok().and_then(|held| {
+                        held.as_ref()
+                            .and_then(|list| list.iter().find(|f| f.focused).and_then(|f| f.action))
+                    });
+                    if let Some(button) = action {
+                        if let Ok(mut held) = CLICKS.lock() {
+                            held.get_or_insert_with(Vec::new).push(button);
+                        }
+                        if let Some(sink) = SINK.lock().ok().and_then(|held| held.clone()) {
+                            sink.notice();
+                        }
+                        return 0;
+                    }
+                }
+                0x1B => {
+                    focus_field(0);
+                    return 0;
+                }
+                _ => {}
+            }
+            unsafe { CallWindowProcW(previous, hwnd, msg, w, l) }
         }
         WM_CTLCOLORSTATIC => {
             let dc = w as Hdc;

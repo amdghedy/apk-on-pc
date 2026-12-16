@@ -410,7 +410,7 @@ impl Dock {
         if !self.store.borrow().is_ready() {
             self.load_catalogue();
         }
-        let query = self.txt_store_search.text();
+        let query = crate::theme::field_value(self.txt_store_search);
         self.fill_store_list(&query);
     }
 
@@ -612,9 +612,9 @@ impl Dock {
 
     pub fn load_settings(&self) {
         let config = Config::read(&self.root.join("engine").join("config.txt"));
-        self.txt_memory.set_text(&config.memory_mb.to_string());
-        self.txt_cores.set_text(&config.cores.to_string());
-        self.txt_port.set_text(&config.port.to_string());
+        crate::theme::set_field_value(self.txt_memory, &config.memory_mb.to_string());
+        crate::theme::set_field_value(self.txt_cores, &config.cores.to_string());
+        crate::theme::set_field_value(self.txt_port, &config.port.to_string());
         crate::theme::set_text(self.txt_settings_hint, &format!(
             "The engine folder is {}.",
             self.engine.paths().home().display()
@@ -623,9 +623,9 @@ impl Dock {
 
     fn save_settings(&self) {
         match Config::validate(
-            &self.txt_memory.text(),
-            &self.txt_cores.text(),
-            &self.txt_port.text(),
+            &crate::theme::field_value(self.txt_memory),
+            &crate::theme::field_value(self.txt_cores),
+            &crate::theme::field_value(self.txt_port),
         ) {
             Ok((memory, cores, port)) => {
                 let path = self.root.join("engine").join("config.txt");
@@ -698,16 +698,13 @@ impl Dock {
         );
         show!(
             store,
+            self.txt_store_search,
             self.btn_store_search,
             self.btn_store_import,
             self.store_list,
             self.btn_store_install
         );
-        self.txt_store_search.set_visible(store);
-        show!(settings, self.btn_save_settings);
-        self.txt_memory.set_visible(settings);
-        self.txt_cores.set_visible(settings);
-        self.txt_port.set_visible(settings);
+        show!(settings, self.btn_save_settings, self.txt_memory, self.txt_cores, self.txt_port);
         show!(updates, self.btn_check_engine);
         show!(about, self.btn_repo);
     }

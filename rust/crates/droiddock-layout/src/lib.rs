@@ -76,9 +76,9 @@ pub const APPS_LIST: Rect = Rect::new(CONTENT_X, 104, CONTENT_W, 516);
 pub const STORE_LIST: Rect = Rect::new(CONTENT_X, 152, CONTENT_W, 398);
 pub const STORE_STATUS: Rect = Rect::new(CONTENT_X, 566, 640, 18);
 pub const STORE_INSTALL: Rect = Rect::new(CONTENT_X + CONTENT_W - 116, 558, 116, 34);
-pub const ADD_APK: Rect = Rect::new(CONTENT_X + CONTENT_W - 116, 24, 116, 34);
-pub const OPEN_APP: Rect = Rect::new(ADD_APK.x - 126, ADD_APK.y, 116, ADD_APK.h);
-pub const OWN_WINDOW: Rect = Rect::new(OPEN_APP.x - 126, OPEN_APP.y, 116, OPEN_APP.h);
+pub const ADD_APK: Rect = Rect::new(CONTENT_X + CONTENT_W - 136, 24, 136, 34);
+pub const OPEN_APP: Rect = Rect::new(ADD_APK.x - 146, ADD_APK.y, 136, ADD_APK.h);
+pub const OWN_WINDOW: Rect = Rect::new(OPEN_APP.x - 146, OPEN_APP.y, 136, OPEN_APP.h);
 
 /// Everything the window draws, for the checks below.
 pub fn all_rects() -> Vec<(&'static str, Rect)> {

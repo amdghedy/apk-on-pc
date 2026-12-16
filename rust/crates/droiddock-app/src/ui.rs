@@ -70,7 +70,7 @@ pub struct Dock {
 
     pub heading_store: u32,
     pub txt_store_note: u32,
-    pub txt_store_search: nwg::TextBox,
+    pub txt_store_search: u32,
     pub btn_store_search: u32,
     pub btn_store_import: u32,
     pub store_list: u32,
@@ -80,11 +80,11 @@ pub struct Dock {
     pub heading_settings: u32,
     pub txt_settings_note: u32,
     pub lbl_memory: u32,
-    pub txt_memory: nwg::TextBox,
+    pub txt_memory: u32,
     pub lbl_cores: u32,
-    pub txt_cores: nwg::TextBox,
+    pub txt_cores: u32,
     pub lbl_port: u32,
-    pub txt_port: nwg::TextBox,
+    pub txt_port: u32,
     pub btn_save_settings: u32,
     pub txt_settings_status: u32,
     pub txt_settings_hint: u32,
@@ -211,7 +211,7 @@ impl Dock {
         let btn_open_app = button(
             apps_page,
             "Open in Android",
-            (layout::ADD_APK.x - 130, layout::ADD_APK.y, 120, layout::ADD_APK.h),
+            (layout::OPEN_APP.x, layout::OPEN_APP.y, layout::OPEN_APP.w, layout::OPEN_APP.h),
             crate::theme::Role::Quiet,
         );
 
@@ -233,19 +233,18 @@ impl Dock {
             18,
             crate::theme::Style::Quiet,
         );
-        let mut txt_store_search = nwg::TextBox::default();
-        nwg::TextBox::builder()
-            .parent(&window)
-            .position((CONTENT_X, 104))
-            .size((460, 32))
-            .font(Some(&fonts[0]))
-            .build(&mut txt_store_search)
-            .expect("search box");
         let btn_store_search = button(
             store_page,
             "Search",
             (CONTENT_X + 470, 104, 100, 32),
             crate::theme::Role::Quiet,
+        );
+        let txt_store_search = crate::theme::field(
+            store_page,
+            (CONTENT_X, 104, 460, 32),
+            "",
+            false,
+            Some(btn_store_search),
         );
         let btn_store_import = button(
             store_page,
@@ -301,20 +300,12 @@ impl Dock {
         let lbl_memory = line(settings_page, "Memory (MB)", CONTENT_X, 118, 160, 18, crate::theme::Style::Body);
         let lbl_cores = line(settings_page, "CPU cores", CONTENT_X, 158, 160, 18, crate::theme::Style::Body);
         let lbl_port = line(settings_page, "adb port", CONTENT_X, 198, 160, 18, crate::theme::Style::Body);
-        let edit = |x: i32, y: i32| {
-            let mut control = nwg::TextBox::default();
-            nwg::TextBox::builder()
-                .parent(&window)
-                .position((x, y))
-                .size((140, 26))
-                .font(Some(&fonts[0]))
-                .build(&mut control)
-                .expect("edit");
-            control
-        };
-        let txt_memory = edit(CONTENT_X + 180, 112);
-        let txt_cores = edit(CONTENT_X + 180, 152);
-        let txt_port = edit(CONTENT_X + 180, 192);
+        let txt_memory =
+            crate::theme::field(settings_page, (CONTENT_X + 180, 112, 150, 30), "", true, None);
+        let txt_cores =
+            crate::theme::field(settings_page, (CONTENT_X + 180, 152, 150, 30), "", true, None);
+        let txt_port =
+            crate::theme::field(settings_page, (CONTENT_X + 180, 192, 150, 30), "", true, None);
         let btn_save_settings = button(
             settings_page,
             "Save",
